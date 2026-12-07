@@ -98,6 +98,8 @@
 | [workspace.py](plugins/blue-harness/scripts/workspace.py) | 폴더를 분석해 프로젝트 목록을 만들고 정책 키를 소유 프로젝트·원본 파일·항목 위치로 변환한다. |
 | [rules.py](plugins/blue-harness/scripts/rules.py) | 프로젝트 지침과 양식을 저장·조회하고 단계에 맞게 조합해 완료 보고서의 필수 항목을 검사한다. |
 | [issues.py](plugins/blue-harness/scripts/issues.py) | 프로젝트 양식 적용, GitHub 게시, 재시도 시 기존 번호·URL 복구를 담당한다. |
+| [워커 관찰 훅](plugins/blue-harness/scripts/worker_hook.py) | 호스트가 제공한 서브에이전트 시작·종료와 도구 호출을 실행 로그에 연결한다. |
+| [workers.py](plugins/blue-harness/scripts/workers.py) | 워커 종류와 담당 작업, 실제 Git 워크트리·브랜치를 터미널에 표시한다. |
 | [activity.py](plugins/blue-harness/scripts/activity.py) | SQLite 이벤트를 터미널로 중계하고 실행별 Markdown 작업일지를 출력한다. |
 | [workflow.py](plugins/blue-harness/scripts/workflow.py) | 로컬 단계를 실행·기록·재개하고, Orca가 사용할 단계 지침과 진행 알림을 제공한다. |
 | [플러그인 AGENTS.md](plugins/blue-harness/AGENTS.md) | 설치된 하네스가 여러 프로젝트에서 따를 소유권·문서 편집·승인·검증 규칙을 정의한다. |

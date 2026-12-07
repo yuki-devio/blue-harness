@@ -16,6 +16,7 @@ import activity
 import issues
 import rules
 import workspace
+import workers
 
 PLUGIN = Path(__file__).resolve().parents[1]
 DEFINITIONS = PLUGIN / "workflows"
@@ -61,7 +62,9 @@ def arguments(commands):
     announce.add_argument("--run-id", help="같은 Orca Run의 Dispatch를 묶을 식별자")
     announce.add_argument("--dispatch", required=True)
     announce.add_argument("--runtime", required=True, choices=["claude", "codex"])
-    announce.add_argument("--event", required=True, choices=["started", "waiting", "completed", "failed"])
+    announce.add_argument("--event", required=True, choices=["started", "progress", "waiting", "completed", "failed"])
+    announce.add_argument("--worker-directory", help="확인된 Orca 워커의 실제 작업 폴더")
+    announce.add_argument("--message", help="워커가 보고한 현재 작업 또는 결과 요약")
     start = actions.add_parser("start")
     start.add_argument("name", choices=["auto", *NAMES])
     start.add_argument("--host", choices=["claude", "codex"])
@@ -75,6 +78,7 @@ def arguments(commands):
         sub = actions.add_parser(op)
         sub.add_argument("id", nargs="?")
         if op == "watch":
+            sub.add_argument("--worker", help="이 워커 ID의 실행 기록만 관찰")
             sub.add_argument("--follow", action="store_true", help="새 단계와 다음 실행도 중단할 때까지 관찰")
     resume = actions.add_parser("resume")
     resume.add_argument("id")
@@ -130,15 +134,20 @@ def desktop_notice(message):
         print(f"macOS 알림 전송 실패: {error}", file=sys.stderr)
 
 
-def record(db, run, message):
+def record(db, run, message, worker_result=False):
+    current = run.get("current") or {}
+    if worker_result and current.get("worker"):
+        worker = dict(kind="cli", worker=current["worker"], role=current["agent"], step=current["step"],
+                      runtime=current["runtime"], skill=current["skill"], parent=run["id"])
+        message = workers.message(worker, message, run.get("reason") or "")
     line = activity.line_for(run["id"], run["workflow"], message)
     with db:
         db.execute("INSERT OR REPLACE INTO runs(id,data) VALUES(?,?)",
                    (run["id"], json.dumps(run, ensure_ascii=False)))
         db.execute("INSERT INTO events(run,message) VALUES(?,?)", (run["id"], line))
-    print(line, file=sys.stderr, flush=True)
+    print(activity.readable(line), file=sys.stderr, flush=True)
     if sys.platform == "darwin" and notifications(db):
-        desktop_notice(message)
+        desktop_notice(activity.readable(line) if message.startswith(workers.PREFIX) else message)
 
 
 @contextmanager
@@ -186,7 +195,7 @@ def summary(run):
     return result
 
 
-def watch(db, root, run_id):
+def watch(db, root, run_id, worker=None):
     if run_id is None:
         row = db.execute("SELECT events.run FROM events JOIN runs ON runs.id=events.run ORDER BY events.seq DESC LIMIT 1").fetchone()
         if row is None:
@@ -199,7 +208,8 @@ def watch(db, root, run_id):
         state = observed(db, root, run_id)["state"]
         for cursor, message in db.execute("SELECT seq,message FROM events WHERE run=? AND seq>? ORDER BY seq",
                                           (run_id, cursor)):
-            print(message, flush=True)
+            if activity.from_worker(message, worker):
+                print(activity.readable(message), flush=True)
         if state in {"completed", "waiting", "failed", "cancelled", "interrupted"}:
             if state == "interrupted":
                 print("조정자 종료 감지. workflow status로 재개 조건을 확인하세요.", flush=True)
@@ -298,8 +308,13 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
               "변경은 지정된 작업 디렉터리에서만 한다. 로컬 이슈·PR 초안은 결과에 포함한다.\n"
               + json.dumps(context, ensure_ascii=False) + "\n" + output)
     writable = role in {"developer", "specification", "architect", "policy", "planner", "qa"} and not step.get("readonly")
-    record(db, run, f"오케스트레이터 → {role} | {step['id']} | 스킬 {skill or '없음'} | {runtime}")
-    response = invoke(runtime, folder, prompt, writable=writable, capture=True)
+    worker = dict(kind="cli", worker=uuid4().hex[:12], step=step["id"], role=role,
+                  skill=skill, runtime=runtime, parent=run["id"])
+    run["current"]["worker"] = worker["worker"]
+    record(db, run, workers.message(worker, "오케스트레이터 배정", step["task"],
+                                    location=workers.location(folder), explain=True))
+    observer = dict(root=str(root), run=run["id"], source=run["workflow"], worker=worker)
+    response = invoke(runtime, folder, prompt, writable=writable, capture=True, observer=observer)
     if response.returncode:
         raise ValueError(f"{runtime} 종료 코드 {response.returncode}. 실제 변경을 확인하고 재개하세요.")
     result = read_result(response.stdout.decode("utf-8"))
@@ -334,6 +349,7 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
     try:
         while run["cursor"] < len(run["steps"]):
             step = run["steps"][run["cursor"]]
+            run["current"] = dict(step=step["id"])
             if (step.get("when") and not run["flags"].get(step["when"])) or run["flags"].get(step.get("unless")):
                 run["cursor"] += 1
                 record(db, run, step["id"] + " 조건에 따라 생략")
@@ -370,21 +386,22 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                 item["report"] = result["report"]
             if "draft" in result and step["id"] == "issue-draft":
                 item.update(draft=result["draft"], fields=result["fields"])
+            item["worker"] = run["current"]["worker"]
             run["history"].append(item)
             if status in ("blocked", "decision"):
                 run.update(state="waiting", reason=detail, approval=status == "decision")
-                record(db, run, step["id"] + " 대기 | " + status)
+                record(db, run, "대기 · " + status, worker_result=True)
                 return
             if status == "rework":
                 target = step.get("retry")
                 if not target or run["reworks"] >= 3:
                     run.update(state="waiting", reason=detail)
-                    record(db, run, "재작업 확인 필요")
+                    record(db, run, "재작업 확인 필요", worker_result=True)
                     return
                 run["reworks"] += 1
                 run["flags"]["implemented"] = False
                 run["cursor"] = next(i for i, s in enumerate(run["steps"]) if s["id"] == target)
-                record(db, run, "재작업 → " + target)
+                record(db, run, "재작업 → " + activity.STEPS.get(target, target), worker_result=True)
                 continue
             if status == "already_implemented":
                 if step["agent"] != "preflight":
@@ -399,22 +416,22 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                 route = result.get("route")
                 if route == "clarification":
                     run.update(state="waiting", reason=detail)
-                    record(db, run, "분류 확인 대기")
+                    record(db, run, "분류 확인 대기", worker_result=True)
                     return
                 if route != "inquiry":
                     run["steps"] = steps(route)
                     if run["flags"].get("publish_issue") and not any(s["id"] == "issue-publish" for s in run["steps"]):
                         run["steps"].extend(steps("issue-create"))
                     run.update(workflow=route, cursor=0, topic=run["topic"] or result.get("topic"))
-                    record(db, run, "업무 분류 → " + route)
+                    record(db, run, "업무 분류 → " + activity.WORKFLOWS.get(route, route), worker_result=True)
                     continue
             run["cursor"] += 1
-            record(db, run, step["id"] + " 완료")
+            record(db, run, "완료 · " + workers.compact(detail), worker_result=True)
         run.update(state="completed", current=None, reason="")
         record(db, run, "로컬 워크플로우 완료")
     except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt) as exc:
         run.update(state="failed", reason=str(exc) or "실행 중단")
-        record(db, run, "중단 | " + run["reason"])
+        record(db, run, "중단" if (run.get("current") or {}).get("worker") else "중단 | " + run["reason"], worker_result=True)
     finally:
         locks.close()
 
@@ -476,12 +493,24 @@ def command(args, root, default_project, invoke, settings):
             step = next((s for s in steps(args.name) if s["id"] == args.step and "agent" in s), None)
             if step is None:
                 raise ValueError("알림에 해당하는 에이전트 단계를 찾을 수 없습니다.")
-            message = (f"Orca → {step['agent']} | {args.name}/{args.step} | "
-                       f"스킬 {step.get('skill', '')} | {args.runtime} | {args.event}")
+            if args.event == "progress" and not (args.message or "").strip():
+                raise ValueError("진행 중인 작업을 --message에 지정하세요.")
+            worker = dict(kind="orca", worker=args.dispatch, step=args.step, role=step["agent"],
+                          skill=step.get("skill"), runtime=args.runtime, parent=args.run_id)
+            extra = {}
+            if args.worker_directory:
+                folder = Path(args.worker_directory)
+                if not folder.is_absolute() or not folder.is_dir():
+                    raise ValueError("--worker-directory에는 워커의 실제 절대 경로를 지정하세요.")
+                extra["location"] = workers.location(folder)
+            phase = "진행" if args.event == "progress" else activity.ORCA_EVENTS[args.event]
+            state = f"Orca {phase} · 배정 {args.dispatch}"
+            detail = args.message or (step["task"] if args.event == "started" else "")
+            message = workers.message(worker, state, detail, explain=args.event == "started", **extra)
             run_id = "orca:" + (args.run_id or args.dispatch)
-            activity.external_event(db, run_id, args.name, f"{args.dispatch} | {message}")
+            activity.external_event(db, run_id, args.name, message)
             if sys.platform == "darwin" and notifications(db):
-                desktop_notice(message)
+                desktop_notice(state + " · " + step["agent"])
             return 0
         if op == "notify":
             if args.setting != "status":
@@ -500,9 +529,9 @@ def command(args, root, default_project, invoke, settings):
             return 0
         if op == "watch":
             if args.follow:
-                activity.follow(db, args.id)
+                activity.follow(db, args.id, args.worker)
             else:
-                watch(db, root, args.id)
+                watch(db, root, args.id, args.worker)
             return 0
         if op == "cancel":
             with lock(root, "run:" + args.id):

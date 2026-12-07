@@ -13,6 +13,7 @@ import activity
 import rules
 import workspace
 import workflow
+import workers
 
 PLUGIN = Path(__file__).resolve().parents[1]
 RUNTIMES = ("claude", "codex")
@@ -100,7 +101,7 @@ def register_codex(root):
     print(f"{directory} 에이전트 {len(ROLES)}개 확인, 신규 {len(pending)}개, 기본 지침 갱신 {len(upgrades)}개")
 
 
-def run_role(runtime, role, task, root, context="", skill=None):
+def run_role(runtime, role, task, root, context="", skill=None, observer=None):
     if os.environ.get("BLUE_HARNESS_CHILD") == "1":
         raise ValueError("위임받은 에이전트는 현재 단계를 직접 수행하세요.")
     _, instructions = role_definition(role)
@@ -115,9 +116,9 @@ def run_role(runtime, role, task, root, context="", skill=None):
     if project_rules:
         prompt += "\n" + rules.prompt(project_rules) + "\nproject_rules=" + json.dumps(project_rules, ensure_ascii=False)
     if not project_rules.get("required_fields"):
-        return run_cli(runtime, root, prompt, writable=writable)
+        return run_cli(runtime, root, prompt, writable=writable, observer=observer)
     prompt += "\nJSON 객체 하나로 status, summary, report를 반환한다. 상태는 ok, blocked, decision, rework 또는 already_implemented 중 하나다."
-    response = run_cli(runtime, root, prompt, writable=writable, capture=True)
+    response = run_cli(runtime, root, prompt, writable=writable, capture=True, observer=observer)
     if response.returncode:
         return response.returncode if response.returncode >= 0 else 128 - response.returncode
     result = workflow.read_result(response.stdout.decode("utf-8"))
@@ -126,7 +127,7 @@ def run_role(runtime, role, task, root, context="", skill=None):
     return 0
 
 
-def run_cli(runtime, root, prompt, writable, capture=False):
+def run_cli(runtime, root, prompt, writable, capture=False, observer=None):
     if runtime == "codex":
         sandbox = "workspace-write" if writable else "read-only"
         args = ["codex", "exec", "--sandbox", sandbox]
@@ -138,8 +139,11 @@ def run_cli(runtime, root, prompt, writable, capture=False):
         args = ["claude", "-p", "--output-format", "text"]
         if not writable:
             args += ["--permission-mode", "plan"]
+    env = {**os.environ, "BLUE_HARNESS_CHILD": "1"}
+    if observer:
+        env["BLUE_HARNESS_OBSERVER"] = json.dumps(observer)
     result = subprocess.run(args, cwd=root, input=prompt.encode("utf-8"),
-                            env={**os.environ, "BLUE_HARNESS_CHILD": "1"},
+                            env=env,
                             stdout=subprocess.PIPE if capture else None)
     if capture:
         return result
@@ -274,15 +278,16 @@ def main():
     workflow.check_local_worker()
     db = workflow.database(catalog_root or root)
     run_id = "role:" + uuid4().hex[:12]
-    label = f"단일 역할 {args.role} | 스킬 {args.skill or '없음'} | {runtime}"
+    worker = dict(kind="cli", worker=run_id, role=args.role, skill=args.skill, runtime=runtime)
+    observer = dict(root=str(catalog_root or root), run=run_id, source="run", worker=worker)
     try:
-        activity.external_event(db, run_id, "run", label + " | 호출", sys.stderr)
+        activity.external_event(db, run_id, "run", workers.message(worker, "호출", task, location=workers.location(root), explain=True), sys.stderr)
         try:
-            code = run_role(runtime, args.role, task, root, context, args.skill)
+            code = run_role(runtime, args.role, task, root, context, args.skill, observer)
         except (ValueError, OSError, KeyboardInterrupt) as exc:
-            activity.external_event(db, run_id, "run", label + f" | 중단 · {exc}", sys.stderr)
+            activity.external_event(db, run_id, "run", workers.message(worker, "중단", str(exc)), sys.stderr)
             raise
-        activity.external_event(db, run_id, "run", label + f" | 종료 코드 {code}", sys.stderr)
+        activity.external_event(db, run_id, "run", workers.message(worker, f"종료 코드 {code}"), sys.stderr)
         return code
     finally:
         db.close()

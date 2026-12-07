@@ -105,8 +105,26 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout)[0], "codex")
         journal = self.invoke("workflow", "journal").stdout
         self.assertIn("role:", journal)
-        self.assertIn("단일 역할 reviewer | 스킬 code-review | codex", journal)
+        self.assertIn("리뷰 에이전트 (reviewer) · 변경분 리뷰 스킬 (code-review) · Codex", journal)
         self.assertIn("종료 코드 7", journal)
+
+    def test_headless_worker_hooks_join_original_role_run(self):
+        self.configure("codex")
+        stub = Path(self.env["PATH"].split(os.pathsep)[0]) / "codex"
+        stub.write_text("#!/usr/bin/env python3\nimport os, sys, json, subprocess\n"
+                        "sys.stdin.read()\n"
+                        "event = dict(hook_event_name='PreToolUse', session_id='worker-session', "
+                        "turn_id='1', cwd=os.getcwd(), tool_name='Bash', tool_input={'command':'git diff'})\n"
+                        "subprocess.run([sys.executable, os.environ['TEST_HOOK']], input=json.dumps(event), "
+                        "text=True, check=True)\nprint('reviewed')\n")
+        self.env["TEST_HOOK"] = str(PLUGIN / "scripts/worker_hook.py")
+        result = self.invoke("run", "reviewer", "--task", "정책 변경 검토")
+        self.assertEqual(result.stdout.strip(), "reviewed")
+        journal = self.invoke("workflow", "journal").stdout
+        self.assertIn("기본 워크트리 " + str(self.root), journal)
+        self.assertLess(journal.index("정책 변경 검토"), journal.index("Git 변경·이력 확인"))
+        self.assertLess(journal.index("Git 변경·이력 확인"), journal.index("종료 코드 0"))
+        self.assertNotIn("네이티브 서브에이전트", journal)
 
     def test_failures(self):
         self.env["TEST_EXIT"] = "7"

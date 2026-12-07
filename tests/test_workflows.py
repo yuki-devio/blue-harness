@@ -158,8 +158,9 @@ class WorkflowTest(unittest.TestCase):
         self.call("notify", "on")
         notice = self.call("announce", "policy-change", "--step", "policy", "--dispatch", "fixture-dispatch",
                            "--runtime", "codex", "--event", "started").stdout
-        self.assertIn("Orca → policy", notice)
-        self.assertIn("policy-change | codex", notice)
+        self.assertIn("정책 변경 워크플로우", notice)
+        self.assertIn("Orca 시작 · 배정 fixture-dispatch", notice)
+        self.assertIn("정책 원본 편집 에이전트 (policy) · 정책 편집 스킬 (policy-change) · Codex", notice)
         self.assertEqual(json.loads(self.call("status").stdout), [])
         self.assertFalse(self.trace.exists())
 
@@ -174,13 +175,52 @@ class WorkflowTest(unittest.TestCase):
                     self.call("announce", "implementation", "--step", "review", "--run-id", "run1",
                               "--dispatch", "d1", "--runtime", "codex", "--event", event)
                 self.assertTrue(select.select([process.stdout], [], [], 5)[0])
-                self.assertIn("orca:run1", process.stdout.readline())
+                self.assertIn("orca:run1 · 변경분 리뷰 단계 · Orca 시작", process.stdout.readline())
+                self.assertIn("리뷰 에이전트 (reviewer) · 변경분 리뷰 스킬 (code-review) · Codex", process.stdout.readline())
                 text = self.call("journal", "orca:run1").stdout
-                self.assertLess(text.index("started"), text.index("completed"))
-                self.assertIn("implementation/review | 스킬 code-review | codex", text)
+                self.assertLess(text.index("Orca 시작"), text.index("Orca 완료"))
+                self.assertEqual(text.count("코드 또는 문서 변경을 독립적으로 검토"), 1)
                 self.assertEqual(text, self.call("journal").stdout)
             finally:
                 process.terminate()
+
+    def test_native_worker_hooks_from_linked_tree(self):
+        subprocess.run(["git", "init", "-q"], cwd=self.app, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                        "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "init"],
+                       cwd=self.app, check=True)
+        outside = self.root.parent / "linked tree"
+        subprocess.run(["git", "worktree", "add", "-qb", "review-test", str(outside)], cwd=self.app, check=True)
+        hooks = json.loads((PLUGIN / "hooks/hooks.json").read_text())["hooks"]
+        for name, worker, extras in [
+            ("SubagentStart", "w1", {}), ("SubagentStart", "w2", {}),
+            ("PreToolUse", "w2", {"tool_name": "Bash", "tool_input": {"command": "pytest private-value"}}),
+            ("PreToolUse", "w1", {"tool_name": "Read", "tool_input": {"file_path": "docs/policy.md"}}),
+            ("SubagentStop", "w1", {"last_assistant_message": "private-value"})]:
+            event = dict(cwd=str(outside), session_id="s1", hook_event_name=name, agent_id=worker,
+                         agent_type="blue_reviewer", **extras)
+            result = subprocess.run(["sh", "-c", hooks[name][0]["hooks"][0]["command"]], cwd=outside,
+                                    env={**self.env, "CLAUDE_PLUGIN_ROOT": str(PLUGIN), "PLUGIN_ROOT": str(PLUGIN)},
+                                    text=True, input=json.dumps(event), capture_output=True, check=True)
+            self.assertEqual((result.stdout, result.stderr), ("", ""))
+        journal = self.call("journal", "session:s1").stdout
+        self.assertIn("네이티브 서브에이전트 w1 · 상위 s1", journal)
+        self.assertIn("네이티브 서브에이전트 w2 · 상위 s1", journal)
+        self.assertIn("별도 워크트리 " + str(outside) + " · review-test", journal)
+        self.assertIn("파일 읽기 (Read) · docs/policy.md", journal)
+        self.assertIn("셸 명령 실행 (Bash) · 테스트 실행", journal)
+        self.assertNotIn("private-value", journal)
+        self.assertFalse((outside / ".blue-harness/runtime").exists())
+
+    def test_orca_worker_progress(self):
+        args = ["announce", "implementation", "--step", "review", "--run-id", "o7",
+                "--dispatch", "d8", "--runtime", "claude", "--event", "progress"]
+        self.assertNotEqual(self.call(*args, check=False).returncode, 0)
+        self.call(*args, "--worker-directory", str(self.app), "--message", "환불 경계값 검사 중")
+        journal = self.call("journal", "orca:o7").stdout
+        self.assertIn("Orca 워커 d8 · 상위 o7", journal)
+        self.assertIn("환불 경계값 검사 중", journal)
+        self.assertIn(str(self.app), journal)
 
     def test_routed_policy_workflow_and_events(self):
         self.call("notify", "on")
@@ -192,12 +232,15 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(calls[2][0:2], ["codex", str(self.docs)])
         self.assertIn("14일", (self.docs / "terms.md").read_text())
         events = self.call("watch", result["id"]).stdout
-        self.assertIn("스킬 policy-change | codex", events)
-        self.assertIn("design 조건에 따라 생략", events)
+        self.assertIn("기획·명세 에이전트 (specification) · 영향 분석 스킬 (impact-analysis) · Claude Code", events)
+        self.assertIn("정책·기능·설계 변경의 영향 범위를", events)
+        self.assertIn("업무 분류 에이전트 (router) · 지정 스킬 없음", events)
+        self.assertIn("정책 편집 스킬 (policy-change) · Codex", events)
+        self.assertIn("기술 설계 단계 조건에 따라 생략", events)
         self.assertIn("로컬 워크플로우 완료", events)
         journal = self.call("journal", result["id"]).stdout
-        for detail in ["policy-change", "스킬 policy-change | codex", "환불 기간을 14일로",
-                       "design 조건에 따라 생략", "단계 결과", "completed"]:
+        for detail in ["policy-change", "정책 편집 스킬 (policy-change) · Codex", "환불 기간을 14일로",
+                       "기술 설계 단계 조건에 따라 생략", "단계 결과", "completed"]:
             self.assertIn(detail, journal)
         if sys.platform == "darwin":
             self.assertTrue(self.notices.exists())
@@ -234,6 +277,14 @@ class WorkflowTest(unittest.TestCase):
         resumed = json.loads(self.call("resume", run["id"], "--answer", "재검증").stdout)
         self.assertEqual(resumed["state"], "completed")
         state = json.loads(self.call("status", run["id"]).stdout)
+        journal = self.call("journal", run["id"]).stdout
+        self.assertIn("별도 워크트리 " + run["directory"], journal)
+        self.assertIn("blue/" + run["id"], journal)
+        worker = state["history"][-1]["worker"]
+        view = self.call("watch", run["id"], "--worker", worker).stdout
+        self.assertIn("별도 CLI 워커 " + worker, view)
+        self.assertIn("품질 검증 단계 · 완료", view)
+        self.assertNotIn("개발 에이전트", view)
         self.assertEqual(state["reworks"], 1)
         self.assertEqual(state["history"][-1]["evidence"], ["테스트 3개 통과"])
 
