@@ -3,6 +3,8 @@ name: orca-workflow
 description: 사용자가 Orca 오케스트레이션으로 Blue Harness 정책 변경이나 개발을 요청할 때 Orca 세션에 워크플로우 단계를 배정한다. Orca 코디네이터 또는 배정받은 워커에서 사용한다.
 ---
 
+GitHub PR 생성·PR 링크 리뷰 요청은 [PR 리뷰 절차](../pr-review/SKILL.md)로 연결한다. 로컬 작업 중 리뷰는 기존 code-review 단계를 사용한다.
+
 이 요청의 조정자는 Orca다. 일반 터미널이나 호스트 종류로 조정자를 추정하지 않는다. 같은 요청에서 Blue Harness의 로컬 `workflow start/resume` 또는 `run`으로 워커를 추가 실행하지 않는다. 별개 작업의 일반 터미널 사용에는 영향을 주지 않는다.
 
 1. 이 컴퓨터에 설치된 Orca `orchestration` 스킬 및 CLI 버전에 맞는 가이드를 읽고 실제 runtime·Run·Task·Dispatch 상태를 확인한다. 현재 세션이 유효한 worker Dispatch라면 배정된 단계만 직접 수행하고 해당 Dispatch로 결과를 반환한다. 오케스트레이션 연결이 불가능하면 구체적인 오류를 보고한다.
@@ -16,3 +18,5 @@ GitHub 게시 요청은 단독이면 issue-create, 다른 흐름이면 issue-dra
 프로젝트 규칙이 있는 단계는 해당 brief의 project_rules를 그대로 Task에 전달한다. 워커는 지침과 템플릿을 적용하고 성공 응답의 report에 required_fields 근거를 담는다. 필수 항목이 있으면 코디네이터가 저장한 원래 brief와 워커 결과로 `workflow` 하위 명령 대신 `python3 "<blue.py>" rules check --brief <brief.json> --result <result.json>`을 실행한다. 누락이면 같은 워커에 보완을 요청하고, 통과하면 report를 다음 단계와 완료 보고에 인계한다.
 
 세션에 실제 배정과 종료를 표시하고 `workflow journal orca:<실제 Run ID>`로 확인한 워크플로우·단계·역할·스킬·실행기와 결과를 보고한다.
+
+구현 중 정책 결정을 받으면 원래 개발 Task를 결정 대기로 두고 같은 Run에 정책 원본 키와 사용자의 승인 내용을 기록한다. policy-change의 impact, policy, 필요한 design·plan, acceptance, review 단계를 등록한 원본 소유 프로젝트에서 수행한다. 기존 작업 이슈가 연결되어 있으면 승인 내용·변경 원본·재구현 범위를 해당 이슈 댓글로 남긴다. 재시도에는 같은 Run과 결정 식별자의 기존 댓글을 확인한다. 정책 리뷰 완료와 이슈 댓글 URL을 원래 개발 Task의 입력으로 연결한다. 원래 구현 워크트리에서 developer를 다시 배정하고 reviewer·QA를 거친다. 진행 중인 PR·이슈 본문을 사용자의 승인으로 간주하지 않는다.

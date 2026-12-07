@@ -288,6 +288,80 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(state["reworks"], 1)
         self.assertEqual(state["history"][-1]["evidence"], ["테스트 3개 통과"])
 
+    def test_approved_policy_detour_posts_to_existing_issue_before_developer(self):
+        self.responses(answer(), answer("decision", decision_kind="policy", policy_topic="환불"))
+        state = json.loads(self.call("start", "implementation", "--project", "app", "--task", "환불 처리",
+                                     "--issue-url", "https://github.com/demo/project/issues/9").stdout)
+        run = state["id"]
+        self.assertEqual(state["state"], "waiting")
+        self.assertNotEqual(self.call("resume", run, "--answer", "14일", check=False).returncode, 0)
+        gh = self.root.parent / "gh"
+        notes = self.root.parent / "notes.json"
+        gh.write_text("""#!/usr/bin/env python3
+import json,sys,os
+from pathlib import Path
+path = Path(os.environ['NOTE_FILE'])
+endpoint = sys.argv[4]
+if endpoint == 'user':
+    data = {'id':1}
+elif endpoint.endswith('/issues/9'):
+    data = {'number':9}
+elif '--paginate' in sys.argv:
+    data = [[json.loads(path.read_text())]] if path.exists() else [[]]
+else:
+    assert endpoint.endswith('/issues/9/comments')
+    data = dict(json.load(sys.stdin), user={'id':1}, html_url='https://github.com/demo/project/issues/9#comment')
+    path.write_text(json.dumps(data))
+    sys.exit(1)  # Simulate a lost response after GitHub accepted the comment.
+print(json.dumps(data))
+""")
+        gh.chmod(0o755)
+        self.env["NOTE_FILE"] = str(notes)
+        self.responses(answer(flags={"design": False, "plan": False}), answer(edit="14일"),
+                       answer(), answer())
+        failed = json.loads(self.call("resume", run, "--approve", "--answer", "14일", check=False).stdout)
+        self.assertEqual(failed["state"], "failed")
+        self.assertEqual(failed["current"]["step"], "policy-handoff")
+        self.assertIn("14일", json.loads(notes.read_text())["body"])
+        self.responses(answer(), answer(), answer(evidence=["14일 경계 검사"]))
+        done = json.loads(self.call("resume", run, "--answer", "댓글 게시 결과 재확인").stdout)
+        self.assertEqual((done["state"], done["workflow"]), ("completed", "implementation"))
+        calls = [json.loads(line) for line in self.trace.read_text().splitlines()]
+        self.assertEqual([c[1] for c in calls], [str(self.app)]*2 + [str(self.docs)]*4 + [str(self.app)]*3)
+        applied = calls[-3][2]["applied_policies"][0]
+        self.assertEqual((applied["decision"], applied["source"]), ("14일", str(self.docs / "terms.md")))
+        self.assertTrue(applied["issue_comment"].endswith("#comment"))
+
+    def test_policy_decision_during_qa_returns_to_developer_worktree(self):
+        for project in (self.app, self.docs):
+            subprocess.run(["git", "init", "-q"], cwd=project, check=True)
+            subprocess.run(["git", "add", "."], cwd=project, check=True)
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=a@example.org",
+                            "-c", "commit.gpgsign=false", "commit", "-qm", "initial"], cwd=project, check=True)
+        self.responses(answer(), answer(), answer(), answer("decision", decision_kind="policy"))
+        run = json.loads(self.call("start", "implementation", "--worktree", "--project", "app", "--task", "환불").stdout)
+        previous_folder = run["directory"]
+        self.assertNotEqual(self.call("resume", run["id"], "--approve", "--answer", "14일", check=False).returncode, 0)
+        self.responses(answer(flags={"design": False, "plan": False}), answer(edit="14일"),
+                       answer(), answer(), answer(), answer(), answer(evidence=["새 조건 검증"]))
+        result = json.loads(self.call("resume", run["id"], "--approve", "--topic", "환불", "--answer", "14일").stdout)
+        self.assertEqual(result["state"], "completed")
+        calls = [json.loads(line) for line in self.trace.read_text().splitlines()]
+        self.assertEqual(calls[-3][2]["step"], calls[1][2]["step"])
+        self.assertEqual(calls[-3][1], previous_folder)
+        edited = Path(calls[-3][2]["applied_policies"][0]["source"])
+        self.assertNotEqual(edited.parent, Path(previous_folder))
+        self.assertEqual(edited.read_text(), "14일")
+        self.assertNotEqual((self.docs / "terms.md").read_text(), "14일")
+
+    def test_ordinary_implementation_decision_resumes_same_step(self):
+        self.responses(answer(), answer("decision"))
+        run = json.loads(self.call("start", "implementation", "--project", "app", "--task", "구현").stdout)
+        self.responses(answer(), answer(), answer(evidence=["OK"]))
+        done = json.loads(self.call("resume", run["id"], "--approve", "--answer", "기존 구현 방식 유지").stdout)
+        self.assertEqual(done["state"], "completed")
+        self.assertTrue(all(json.loads(line)[1] == str(self.app) for line in self.trace.read_text().splitlines()))
+
     def test_feature_technical_bug_and_recovery(self):
         for name, responses in (
             ("feature-request", [answer(flags={"design": False, "plan": True}), *[answer() for _ in range(4)]]),

@@ -156,3 +156,26 @@ def publish(db, project, key, fields, retry_unconfirmed=False):
     with db:
         db.execute("UPDATE issue_posts SET receipt=? WHERE id=?", (json.dumps(result), key))
     return result
+
+
+def linked_issue(url):
+    match = re.fullmatch(r"https://github\.com/([^/]+/[^/]+)/issues/([1-9][0-9]*)/?", url)
+    if not match or not valid_repo(match[1]):
+        raise ValueError("작업 중인 기존 GitHub 이슈의 전체 URL을 지정하세요.")
+    return f"repos/{match[1]}/issues/{match[2]}"
+
+
+def comment_decision(project, url, key, body):
+    endpoint = linked_issue(url)
+    if "pull_request" in json.loads(api(project, endpoint)):
+        raise ValueError("연결 대상은 PR이 아닌 작업 이슈여야 합니다.")
+    marker = "<!-- blue-harness:policy:" + hashlib.sha256(key.encode()).hexdigest() + " -->"
+    author = json.loads(api(project, "user"))["id"]
+    comments = endpoint + "/comments"
+    pages = json.loads(api(project, comments, "--paginate", "--slurp"))
+    for page in pages:
+        for note in page:
+            if note["user"]["id"] == author and (note.get("body") or "").splitlines()[:1] == [marker]:
+                return note["html_url"]
+    posted = api(project, comments, "--method", "POST", "--input", "-", payload={"body": marker + "\n" + body})
+    return json.loads(posted)["html_url"]

@@ -177,6 +177,33 @@ python3 "$BLUE_RUNNER" workflow start policy-change --topic 환불 --publish-iss
 - “초안만 작성해 줘”는 기존 흐름의 초안 단계에서 끝난다. “이슈도 등록해 줘”는 `--publish-issue`로 게시까지 수행한다. 같은 실행이 중단되면 원래 ID로 재개한다. 응답이 끊긴 경우 게시 시 본문 끝에 붙인 숨은 실행 표시로 기존 이슈를 찾아 번호·링크를 복구한다.
 - Orca에서는 코디네이터가 초안 워커의 `fields`를 받아 같은 게시 명령을 호출한다. 재배정 때도 같은 Run과 논리적 이슈 식별자를 사용한다. 결과는 해당 Run에서, 로컬 CLI 결과는 `workflow status <실행 ID>`에서 확인한다.
 
+## 세션 진입과 구현 중 정책 결정
+
+현재 세션의 `orchestrate` 스킬이 일반 질문에 답하고, 새 작업은 필요한 역할로, 결정 답변은 원래 실행으로 보낸다. 분류가 필요한 새 업무에서만 라우터를 실행한다. Orca를 지정한 경우 같은 책임을 Orca 코디네이터가 맡는다.
+
+구현·버그 수정 중 승인된 제품 정책 변경은 같은 실행에서 **정책 영향 분석 → 원본·인수 조건 수정 → 정책 리뷰 → 연결된 기존 이슈에 결정 댓글 → 원래 프로젝트에서 개발·리뷰·QA** 순서로 진행한다. 이슈가 없으면 정책 리뷰 후 구현으로 넘어간다. 확인이나 게시에 실패하면 실행 ID로 해당 단계부터 재개할 수 있다.
+
+```sh
+python3 "$BLUE_RUNNER" workflow start implementation --project apps/mobile --issue-url "$ISSUE_URL" --task '환불 처리 구현'
+python3 "$BLUE_RUNNER" workflow resume "$RUN_ID" --approve --topic 환불 --policy-change --answer '구매 후 14일째까지 허용'
+```
+
+## PR 생성과 PR 리뷰
+
+| 요청 | 실행과 결과 |
+| --- | --- |
+| 작업 중 리뷰 | `reviewer`가 `code-review`로 워크트리를 검토한다. 수정 요청은 개발 에이전트가 처리하고 다시 리뷰·QA를 거친다. |
+| “PR 만들어 줘” | 프로젝트 템플릿으로 PR을 열고 리뷰·QA 결과를 요약 댓글 한 건에 남긴다. 재실행하면 기존 요약을 갱신한다. |
+| “이 PR 리뷰해 줘” | 같은 `reviewer`를 별도 CLI 세션에서 `pr-review`로 실행한다. PR 전체 diff의 판정은 요약으로, 미해결 지적은 해당 줄에 GitHub 리뷰로 남긴다. |
+
+```sh
+python3 "$BLUE_RUNNER" pr summarize "$PR_URL" --run-id "$RUN_ID"
+python3 "$BLUE_RUNNER" pr review "$PR_URL" --runtime codex
+python3 "$BLUE_RUNNER" pr review "$PR_URL" --runtime claude --preview
+```
+
+게시하려면 해당 저장소에 댓글을 쓸 수 있는 GitHub CLI 로그인이 필요하다. 생성 요약은 완료한 실행의 리뷰·QA가 같은 Git 변경분을 확인했고 그 변경분이 PR 전체와 일치할 때 재사용한다. 과거 버전의 실행, 추적되지 않은 제품 파일, 하위 패키지만 검토한 경우 등 비교 근거가 부족하면 독립 리뷰를 실행해 새 검토 범위와 미검증 항목을 남긴다. 열린 PR 리뷰 요청은 항상 독립 실행한다. 실행기는 기존 reviewer 설정과 `--runtime`으로 선택하고, PR 전용 형식은 `skills.pr-review`에 지정한다.
+
 ## 터미널에서 진행 상황과 작업일지 보기
 
 세션에서 **“Blue Harness로 방금 실행한 작업일지를 보여 줘”**라고 요청하거나 Claude Code에서 `/blue-harness:activity`를 호출한다. 설치된 스킬이 실행 기록을 조회한다. 별도 터미널에서 직접 보려면 **작업할 워크스페이스**에서 아래처럼 실행한다. `BLUE_RUNNER`는 설치된 플러그인의 `scripts/blue.py` 절대 경로다. “이 프로젝트의 실시간 관찰 명령을 경로까지 알려 줘”라고 요청해도 된다.

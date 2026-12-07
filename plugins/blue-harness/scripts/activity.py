@@ -18,7 +18,7 @@ SKILLS = {
     "impact-analysis": "영향 분석", "decision-request": "사용자 결정 요청", "policy-change": "정책 편집",
     "documentation-update": "관련 문서 갱신", "plan-generation": "작업 계획 작성",
     "issue-management": "이슈 작성·등록", "implement-step": "작업 단위 구현", "code-review": "변경분 리뷰",
-    "qa-testing": "인수 조건 검증", "init": "워크스페이스 초기화", "setup": "실행기 설정",
+    "orchestrate": "세션 조정", "pr-review": "GitHub PR 리뷰", "qa-testing": "인수 조건 검증", "init": "워크스페이스 초기화", "setup": "실행기 설정",
     "activity": "실행 관찰", "deliver": "전체 작업 진행", "route": "단일 역할 배정",
     "policy": "정책 변경 요청", "orca-workflow": "Orca 작업 배정",
 }
@@ -28,7 +28,7 @@ WORKFLOWS = {
     "bug-fix": "버그 수정", "decision-resolution": "사용자 결정 반영", "recovery": "중단 작업 복구",
 }
 STEPS = {
-    "impact": "영향 분석", "route": "요청 분류", "policy": "정책 원본 편집", "design": "기술 설계",
+    "policy-handoff": "정책 반영 후 구현 복귀", "impact": "영향 분석", "route": "요청 분류", "policy": "정책 원본 편집", "design": "기술 설계",
     "acceptance": "인수 조건 갱신", "plan": "작업 계획", "review": "변경분 리뷰",
     "issue-draft": "이슈 초안 작성", "issue-publish": "GitHub 이슈 게시", "reproduce": "버그 재현",
     "decision": "사용자 결정", "options": "선택지 정리", "implement": "구현", "inspect": "복구 점검",

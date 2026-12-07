@@ -56,6 +56,7 @@
 
 | 호출·설정 스킬 | 사용하는 때 |
 | --- | --- |
+| [orchestrate · 세션 조정](plugins/blue-harness/skills/orchestrate/SKILL.md) | 모든 세션 요청에서 답변·새 작업·기존 실행의 재개 여부를 판단하고 필요할 때 라우터 또는 Orca 코디네이터에 연결한다. |
 | [init · 워크스페이스 초기화](plugins/blue-harness/skills/init/SKILL.md) | 처음 접한 워크스페이스에서 프로젝트별 역할·문서 관례·정책 원본을 조사하거나 갱신한다. |
 | [setup · 실행기 설정](plugins/blue-harness/skills/setup/SKILL.md) | 프로젝트 업무 지침·양식과 역할별 Claude Code·Codex 선택을 설정하고 요청 시 Codex 네이티브 역할을 등록한다. |
 | [activity · 실행 관찰과 작업일지](plugins/blue-harness/skills/activity/SKILL.md) | 현재 워크스페이스의 기록에서 실행한 워크플로우·에이전트·스킬을 확인하거나 Markdown 일지를 조회한다. |
@@ -73,6 +74,7 @@
 | [plan-generation · 작업 계획 작성](plugins/blue-harness/skills/plan-generation/SKILL.md) | 현재 구현과 명세의 차이를 팀이 사용하는 계획·Step·이슈 단위로 분해한다. |
 | [issue-management · 이슈 작성·등록](plugins/blue-harness/skills/issue-management/SKILL.md) | 프로젝트 양식에 맞춰 초안을 작성하고, 게시 요청을 이슈 생성 단계에 연결한다. |
 | [implement-step · 작업 단위 구현](plugins/blue-harness/skills/implement-step/SKILL.md) | 승인된 작업 단위를 지정된 디렉터리에서 구현하고 변경 파일과 검사 결과를 인계한다. |
+| [pr-review · GitHub PR 리뷰](plugins/blue-harness/skills/pr-review/SKILL.md) | PR 생성 시 검증 결과를 요약하고, 열린 PR 리뷰 시 독립 리뷰와 인라인 지적을 게시한다. |
 | [code-review · 변경분 리뷰](plugins/blue-harness/skills/code-review/SKILL.md) | 코드·문서 변경을 원본과 대조해 수정이 필요한 지적과 단순 검증 공백을 구분한다. |
 | [qa-testing · 인수 조건 검증](plugins/blue-harness/skills/qa-testing/SKILL.md) | 앱·서비스·패키지 등 프로젝트 유형에 맞는 검사를 실행하고 관찰 결과와 미검증 범위를 기록한다. |
 
@@ -100,6 +102,7 @@
 | [issues.py](plugins/blue-harness/scripts/issues.py) | 프로젝트 양식 적용, GitHub 게시, 재시도 시 기존 번호·URL 복구를 담당한다. |
 | [워커 관찰 훅](plugins/blue-harness/scripts/worker_hook.py) | 호스트가 제공한 서브에이전트 시작·종료와 도구 호출을 실행 로그에 연결한다. |
 | [workers.py](plugins/blue-harness/scripts/workers.py) | 워커 종류와 담당 작업, 실제 Git 워크트리·브랜치를 터미널에 표시한다. |
+| [pull_requests.py](plugins/blue-harness/scripts/pull_requests.py) | 리뷰 범위와 PR 커밋을 대조하고 지정한 PR에 요약 댓글 또는 줄별 리뷰를 게시한다. |
 | [activity.py](plugins/blue-harness/scripts/activity.py) | SQLite 이벤트를 터미널로 중계하고 실행별 Markdown 작업일지를 출력한다. |
 | [workflow.py](plugins/blue-harness/scripts/workflow.py) | 로컬 단계를 실행·기록·재개하고, Orca가 사용할 단계 지침과 진행 알림을 제공한다. |
 | [플러그인 AGENTS.md](plugins/blue-harness/AGENTS.md) | 설치된 하네스가 여러 프로젝트에서 따를 소유권·문서 편집·승인·검증 규칙을 정의한다. |

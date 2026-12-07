@@ -14,6 +14,7 @@ from uuid import uuid4
 
 import activity
 import issues
+import pull_requests
 import rules
 import workspace
 import workers
@@ -73,6 +74,7 @@ def arguments(commands):
     start.add_argument("--project", help="작업 프로젝트의 워크스페이스 상대 경로")
     start.add_argument("--worktree", action="store_true", help="대상 저장소 HEAD에서 별도 브랜치와 작업 트리 생성")
     start.add_argument("--publish-issue", action="store_true", help="이슈 초안 다음에 GitHub 게시 실행")
+    start.add_argument("--issue-url", help="정책 변경을 기록할 기존 작업 이슈 URL")
     start.add_argument("--issue-project", help="이슈 대상 프로젝트의 워크스페이스 상대 경로")
     for op in ("status", "watch", "journal"):
         sub = actions.add_parser(op)
@@ -84,6 +86,8 @@ def arguments(commands):
     resume.add_argument("id")
     resume.add_argument("--answer", required=True, help="결정 내용 또는 실패·중단 뒤 확인한 재시도 근거")
     resume.add_argument("--approve", action="store_true", help="사용자가 확정한 결정을 해당 실행에 적용")
+    resume.add_argument("--policy-change", action="store_true", help="이번 구현 결정을 정책 원본에 먼저 반영")
+    resume.add_argument("--issue-url", help="정책 변경을 기록할 기존 작업 이슈 URL")
     resume.add_argument("--topic", help="재개할 정책 원본 키")
     resume.add_argument("--retry-unconfirmed", action="store_true", help="이전 게시가 미생성임을 확인한 뒤 재시도")
     cancel = actions.add_parser("cancel", help="대기·중단한 실행 종료")
@@ -190,6 +194,10 @@ def provider(root, owner, role, host, is_policy, settings):
 
 def summary(run):
     result = {k: run.get(k) for k in ("id", "workflow", "state", "current", "directory", "reason")}
+    if run.get("pending_policy") is not None:
+        result["pending_policy"] = run["pending_policy"]
+    if run.get("applied_policies"):
+        result["applied_policies"] = run["applied_policies"]
     if run.get("issue"):
         result["issue"] = run["issue"]
     return result
@@ -240,9 +248,15 @@ def destination(root, run):
 def checkout(root, run, owner):
     if not run["isolate"]:
         return owner
-    path = workspace.state_dir(root) / "runtime" / "worktrees" / run["id"]
-    branch = "blue/" + run["id"]
     repo = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], cwd=owner, text=True).strip()
+    tree_id = run["id"]
+    if run.get("policy_return"):
+        original = workspace.local_path(root, run["project"], directory=True)
+        original_repo = workers.git(original, "rev-parse", "--show-toplevel")
+        if repo != original_repo:
+            tree_id += "-policy-" + hashlib.sha256(repo.encode()).hexdigest()[:10]
+    path = workspace.state_dir(root) / "runtime" / "worktrees" / tree_id
+    branch = "blue/" + tree_id
     relative = owner.relative_to(Path(repo))
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -278,6 +292,10 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
         profile = next((p for p in data["projects"] if root / p["path"] == owner), {})
     context = dict(task=run["task"], step=step["task"], project=profile, topic=run["topic"],
                    policy=policy, workspace=str(root), working_directory=str(folder), prior=run["history"])
+    if run.get("applied_policies"):
+        context["applied_policies"] = run["applied_policies"]
+    if run.get("work_issue"):
+        context["work_issue"] = run["work_issue"]
     target = owner
     if step["id"] == "issue-draft":
         target = issue_project(root, run, owner)
@@ -298,6 +316,10 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
         output += ' ok 결과에 fields 객체를 포함한다. issue_format의 모든 {{이름}}에 대응하는 문자열을 작성한다.'
     if step.get("assess"):
         output += ' ok인 경우 flags 객체에 다음 각 키의 불리언을 포함한다: ' + ', '.join(step["assess"])
+    if run["workflow"] in ("implementation", "bug-fix"):
+        output += (" 제품 정책 결정이 필요한 경우 status=decision, decision_kind=policy 및 확인된 정책 키를 "
+                   "policy_topic에 넣는다. 키를 모르면 생략하고 summary에 필요한 결정을 묻는다. "
+                   "승인된 applied_policies가 있으면 그 원본·결정으로 이전 구현과 인수 조건을 다시 대조한다.")
     if role == "qa":
         output += ' ok인 경우 실제 실행한 명령·결과 또는 재현 관찰을 evidence 문자열 배열에 넣는다.'
     if routing:
@@ -314,10 +336,14 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
     record(db, run, workers.message(worker, "오케스트레이터 배정", step["task"],
                                     location=workers.location(folder), explain=True))
     observer = dict(root=str(root), run=run["id"], source=run["workflow"], worker=worker)
+    stamp = pull_requests.snapshot(folder) if role in {"reviewer", "qa"} else None
     response = invoke(runtime, folder, prompt, writable=writable, capture=True, observer=observer)
     if response.returncode:
         raise ValueError(f"{runtime} 종료 코드 {response.returncode}. 실제 변경을 확인하고 재개하세요.")
     result = read_result(response.stdout.decode("utf-8"))
+    result.pop("snapshot", None)
+    if stamp and result["status"] == "ok" and pull_requests.snapshot(folder) == stamp:
+        result["snapshot"] = stamp
     try:
         rules.check(project_rules, result)
     except ValueError as error:
@@ -343,6 +369,46 @@ def issue_project(root, run, owner):
 ROUTE = dict(id="route", agent="router", task="요청을 분류한다. 질문이면 답을 summary에 반환한다.")
 
 
+def begin_policy_change(root, run, topic, decision):
+    if not isinstance(topic, str) or not topic.strip():
+        raise ValueError("정책 변경에는 등록된 원본 키가 필요합니다. --topic으로 지정하세요.")
+    workspace.target(root, topic)
+    parent = {k: run[k] for k in ("workflow", "task", "steps", "cursor", "topic", "flags", "reworks")}
+    implementation = next(i for i, step in enumerate(parent["steps"]) if step["id"] == "implement")
+    parent["cursor"] = min(parent["cursor"], implementation)
+    parent["flags"]["implemented"] = False
+    parent.update(decision=decision, start=len(run["history"]))
+    policy_steps = [s for s in steps("policy-change") if s["id"] not in {"issue-draft", "issue-publish"}]
+    policy_steps.append(dict(id="policy-handoff", action="return-to-implementation"))
+    run.update(policy_return=parent, pending_policy=None, workflow="policy-change", steps=policy_steps,
+               topic=topic, cursor=0, flags={}, reworks=0, task=decision)
+
+
+def finish_policy_change(db, root, run):
+    parent = run["policy_return"]
+    owner, policy = destination(root, run)
+    folder = Path(run["directory"])
+    source = Path(policy["source"]).relative_to(owner)
+    results = run["history"][parent["start"]:]
+    edit = next(s for s in reversed(results) if s["step"] == "policy" and s["status"] == "ok")
+    record_entry = dict(topic=run["topic"], decision=parent["decision"], source=str(folder / source),
+                        locator=policy["locator"], summary=edit["summary"])
+    if run.get("work_issue"):
+        body = (f"**승인한 정책 변경 · {run['topic']}**\n\n{parent['decision']}\n\n"
+                f"정책 원본 `{source}` · {policy['locator']}\n\n{edit['summary']}\n\n"
+                "정책 리뷰를 마쳤습니다. 이 결정을 기준으로 구현과 회귀 검증을 다시 진행합니다.")
+        key = f"{run['id']}:policy:{parent['start']}"
+        record_entry["issue_comment"] = issues.comment_decision(owner, run["work_issue"], key, body)
+    run.setdefault("applied_policies", []).append(record_entry)
+    run["history"].append(dict(step="policy-handoff", status="ok",
+                               summary=record_entry.get("issue_comment") or edit["summary"]))
+    del run["policy_return"]
+    for k in ("workflow", "task", "steps", "cursor", "topic", "flags", "reworks"):
+        run[k] = parent[k]
+    run.update(current=None, state="ready", reason="")
+    record(db, run, "정책 반영 완료 → 구현 흐름 복귀 " + record_entry.get("issue_comment", ""))
+
+
 def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
     locks = ExitStack()
     held = set()
@@ -358,6 +424,9 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                 run.update(state="waiting", current={"step": step["id"]}, reason=step["approval"], approval=True)
                 record(db, run, run["reason"])
                 return
+            if step.get("action") == "return-to-implementation":
+                finish_policy_change(db, root, run)
+                continue
             if step.get("action") == "github-create":
                 owner, _ = destination(root, run)
                 target = issue_project(root, run, owner)
@@ -380,6 +449,8 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                 if not isinstance(evidence, list) or not evidence or not all(isinstance(v, str) and v.strip() for v in evidence):
                     raise ValueError("QA 통과에는 실행 증거가 필요합니다.")
                 item["evidence"] = evidence
+            if "snapshot" in result:
+                item["snapshot"] = result["snapshot"]
             if "project_rules" in result:
                 item["project_rules"] = result["project_rules"]
             if isinstance(result.get("report"), dict):
@@ -388,6 +459,8 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                 item.update(draft=result["draft"], fields=result["fields"])
             item["worker"] = run["current"]["worker"]
             run["history"].append(item)
+            if status == "decision" and result.get("decision_kind") == "policy" and run["workflow"] in ("implementation", "bug-fix"):
+                run["pending_policy"] = {"topic": result.get("policy_topic")}
             if status in ("blocked", "decision"):
                 run.update(state="waiting", reason=detail, approval=status == "decision")
                 record(db, run, "대기 · " + status, worker_result=True)
@@ -548,6 +621,9 @@ def command(args, root, default_project, invoke, settings):
                        task=args.task, steps=[ROUTE] if args.name == "auto" else steps(args.name),
                        project=project, isolate=args.worktree, history=[], cursor=0, flags={},
                        state="ready", current=None, reworks=0, reason="")
+            if args.issue_url:
+                issues.linked_issue(args.issue_url)
+                run["work_issue"] = args.issue_url.rstrip("/")
             if args.issue_project:
                 workspace.local_path(root, args.issue_project, directory=True)
                 run["issue_project"] = args.issue_project
@@ -567,13 +643,25 @@ def command(args, root, default_project, invoke, settings):
                     raise ValueError("재개 근거를 입력하세요.")
                 if run.get("approval") and not args.approve:
                     raise ValueError("사용자가 확정한 결정은 --approve와 함께 기록하세요. 거절은 workflow cancel로 종료하세요.")
-                if args.topic:
+                policy_change = args.policy_change or run.get("pending_policy") is not None
+                if policy_change and not (run["workflow"] in ("implementation", "bug-fix")
+                                          and run["state"] == "waiting" and run.get("approval") and args.approve):
+                    raise ValueError("구현 도중 대기 중인 정책 결정을 승인한 뒤 재개하세요.")
+                if args.issue_url:
+                    issues.linked_issue(args.issue_url)
+                    if run.get("work_issue") and run["work_issue"] != args.issue_url.rstrip("/"):
+                        raise ValueError("진행 중인 작업 이슈가 다릅니다.")
+                    run["work_issue"] = args.issue_url.rstrip("/")
+                if args.topic and not policy_change:
                     if run["topic"] and args.topic != run["topic"]:
                         raise ValueError("진행 중인 정책의 소유 대상을 바꿀 수 없습니다.")
                     run["topic"] = args.topic
                 step = run["steps"][run["cursor"]] if run["cursor"] < len(run["steps"]) else {}
                 run["history"].append(dict(step=step.get("id"), status="user", summary=args.answer))
-                if "approval" in step and run["state"] == "waiting":
+                if policy_change:
+                    topic = args.topic or (run.get("pending_policy") or {}).get("topic") or run["topic"]
+                    begin_policy_change(root, run, topic, args.answer)
+                elif "approval" in step and run["state"] == "waiting":
                     run["cursor"] += 1
                 run.update(state="ready", reason="", approval=False)
             record(db, run, "오케스트레이터 시작" if op == "start" else "오케스트레이터 재개")

@@ -3,6 +3,8 @@ name: route
 description: Blue Harness에서 계획·구현·리뷰의 실행기를 선택하거나 역할 하나를 Claude Code 또는 Codex에 위임할 때 사용한다.
 ---
 
+GitHub PR 생성·PR 링크 리뷰 요청은 [PR 리뷰 절차](../pr-review/SKILL.md)로 연결한다. 로컬 작업 중 리뷰는 기존 code-review 단계를 사용한다.
+
 대상 Git 프로젝트 또는 초기화한 워크스페이스에서 실행한다. 이 파일 기준 `../../scripts/blue.py`의 설치된 절대 경로를 사용한다. 아래 `<blue.py>`에 그 경로를 넣는다.
 
 정책 변경 요청은 [policy 스킬](../policy/SKILL.md)로 처리한다. 여러 단계가 필요한 업무는 [deliver](../deliver/SKILL.md)로 처리한다. Orca Dispatch가 배정된 워커는 해당 역할을 직접 수행한다. 로컬 단일 역할 요청은 아래 절차를 사용한다.

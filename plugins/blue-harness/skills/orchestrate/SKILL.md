@@ -1,0 +1,12 @@
+---
+name: orchestrate
+description: Blue Harness 세션에서 새 요청, 기존 실행의 후속 지시·정책 결정, 진행 조회를 구분하고 로컬 또는 Orca 조정 경로를 선택한다.
+---
+
+현재 사용자 세션이 조정자다. 요청마다 메시지가 이어지는 실행·이슈와 사용자가 원하는 결과를 먼저 확인한다. 일반 질문에는 직접 답한다. 상태·이력 조회는 activity, 기존 실행에 대한 추가 근거나 결정은 그 실행 ID의 현재 대기 사유를 확인해 재개한다. 어떤 실행에 대한 답인지 모호하면 대상만 확인한다. 이미 배정받은 CLI 워커나 실제 Orca Dispatch는 자기 단계의 작업·질문·결과를 상위 조정자에 돌려준다.
+
+새 업무에서 사용자가 흐름을 지정했거나 정책 편집, PR 생성·PR 리뷰, 단일 역할 호출처럼 목적이 분명하면 해당 policy, pr-review, route 또는 deliver 스킬로 바로 연결한다. 분류가 필요한 새 로컬 업무만 deliver의 `workflow start auto`에서 router에 맡긴다. 하나의 결정 답변으로 별도의 신규 구현 실행을 열지 않는다.
+
+사용자가 Orca를 지정했거나 현재 Orca Run에서 조정 중이면 설치된 orchestration 스킬과 orca-workflow를 사용한다. 실제 Run·Task·Dispatch 관계로 단계를 연결한다. 구현을 막는 정책 결정은 원래 Run에 기록하고 정책 영향 분석·원본 수정·관련 명세·리뷰, 연결된 기존 이슈의 결정 댓글, 개발 에이전트 재작업·코드 리뷰·QA 순서로 배정한다. 정책·이슈 단계가 실패하면 그 단계에서 이어 간다.
+
+로컬에서는 기존 작업 이슈를 `workflow start ... --issue-url <확인한 이슈 URL>`로 연결한다. 정책 변경 승인에는 같은 ID에 `workflow resume <ID> --approve --policy-change --topic <등록 키> --answer <승인된 결정>`을 호출한다. 이슈를 나중에 확인했으면 같은 resume에 --issue-url을 전달한다. 단순 구현 선택은 --policy-change 없이 기존 대기 단계로 전달한다. 모호한 새 정책·소유 원본은 사용자 결정으로 남긴다.

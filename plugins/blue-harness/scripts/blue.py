@@ -9,6 +9,7 @@ import tempfile
 from uuid import uuid4
 
 import activity
+import pull_requests
 
 import rules
 import workspace
@@ -172,6 +173,7 @@ def main():
             sub.add_argument("--skill", choices=rules.SKILLS)
             sub.add_argument("--topic", help="policy 역할에 필요한 정책 키")
             sub.add_argument("--task", help="생략하면 표준 입력에서 읽기")
+    pull_requests.arguments(commands)
     rules.arguments(commands)
     workflow.arguments(commands)
     commands.add_parser("register-codex", help="이 프로젝트에 Codex 네이티브 역할 등록")
@@ -213,7 +215,7 @@ def main():
         return 0
     if args.action == "workflow" and args.operation in {"list", "show"}:
         return workflow.command(args, catalog_root or Path.cwd(), Path.cwd(), run_cli, settings)
-    if catalog_root and args.action in {"rules", "workflow", "run", "resolve"}:
+    if catalog_root and args.action in {"rules", "workflow", "run", "resolve", "pr"}:
         index = workspace.read_object(workspace.state_dir(catalog_root) / workspace.INDEX)
         boundaries = {catalog_root / entry["path"] for entry in index["projects"]}
         root = workspace.owner_of(Path.cwd(), boundaries) or project_root(catalog_root)
@@ -224,8 +226,11 @@ def main():
             root = Path.cwd()
     else:
         root = project_root(catalog_root)
-    if args.action in {"rules", "run", "resolve"} and args.project:
+    if args.action in {"rules", "run", "resolve", "pr"} and args.project:
         root = workspace.local_path(catalog_root or root, args.project, directory=True)
+    if args.action == "pr":
+        pull_requests.command(args, root, catalog_root or root)
+        return 0
     if args.action == "rules":
         if args.operation == "validate":
             rules.validate(root, rules.read(root), workflow.NAMES, workflow.steps)
