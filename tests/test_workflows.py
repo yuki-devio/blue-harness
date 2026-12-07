@@ -1,0 +1,358 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+PLUGIN = Path(__file__).resolve().parents[1] / "plugins/blue-harness"
+CLI = PLUGIN / "scripts" / "blue.py"
+STUB = '''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+text = sys.stdin.read()
+context = next(json.loads(x) for x in text.splitlines() if x.startswith('{"task":'))
+name = Path(sys.argv[0]).name
+log = Path(os.environ["TRACE"])
+with log.open("a") as f:
+    f.write(json.dumps([name, str(Path.cwd()), context]) + "\\n")
+queue = Path(os.environ["RESPONSES"])
+items = json.loads(queue.read_text())
+item = items.pop(0)
+queue.write_text(json.dumps(items))
+if "edit" in item:
+    Path(context["policy"]["source"]).write_text(item.pop("edit"))
+print(json.dumps(item))
+'''
+
+
+def answer(status="ok", **fields):
+    return {"status": status, "summary": fields.pop("summary", "단계 검증 결과"), **fields}
+
+
+class WorkflowTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        base = Path(temp.name).resolve()
+        self.root = base / "suite"
+        self.docs = self.root / "product"
+        self.app = self.root / "app"
+        self.docs.mkdir(parents=True)
+        self.app.mkdir()
+        (self.docs / "terms.md").write_text("# 환불 정책\n7일")
+        (self.app / "package.json").write_text("{}")
+        self.queue = base / "answers"
+        self.trace = base / "trace"
+        self.notices = base / "notices"
+        for name in ("claude", "codex"):
+            stub = base / name
+            stub.write_text(STUB)
+            stub.chmod(0o755)
+        notify = base / "osascript"
+        notify.write_text('#!/bin/sh\necho "$4" >> "$NOTICES"\n')
+        notify.chmod(0o755)
+        self.env = {**os.environ, "PATH": str(base) + os.pathsep + os.environ["PATH"],
+                    "TRACE": str(self.trace), "RESPONSES": str(self.queue), "NOTICES": str(self.notices)}
+        self.env.pop("BLUE_HARNESS_CHILD", None)
+        subprocess.run([sys.executable, str(CLI), "init", "--scan-only", str(self.root)], cwd=self.app,
+                       env=self.env, check=True, stdout=subprocess.DEVNULL)
+        (self.root / ".blue-harness/ownership.json").write_text(json.dumps(
+            {"policies": {"환불": {"project": "product", "source": "product/terms.md"}}}, ensure_ascii=False))
+        (self.root / ".blue-harness.json").write_text('{"agents":{"policy":"codex","qa":"codex"}}')
+
+    def call(self, *args, check=True):
+        return subprocess.run([sys.executable, str(CLI), "workflow", *args], cwd=self.root,
+                              text=True, capture_output=True, env=self.env, check=check, timeout=30)
+
+    def responses(self, *items):
+        self.queue.write_text(json.dumps(items))
+
+    def test_existing_review_guide_and_role_standards(self):
+        (self.app / "REVIEW.md").write_text("R-7 · 알림 저장 원본을 확인한다.")
+        (self.app / "model.md").write_text("사용자 단위와 주문 단위를 구분한다.")
+        state = self.app / ".blue-harness"
+        state.mkdir()
+        (state / "rules.json").write_text(json.dumps({"roles": {"reviewer": {
+            "instruction_files": ["model.md"]}}}))
+        brief = json.loads(self.call("brief", "implementation", "--step", "review", "--project", "app").stdout)
+        self.assertIn("4 · Critical", brief["instructions"])
+        self.assertIn("테이블·컬럼", brief["instructions"])
+        self.assertIn("미확인", brief["procedure"])
+        refs = brief["project_rules"]["references"]
+        self.assertIn("R-7", refs["REVIEW.md"])
+        self.assertIn("주문 단위", refs["model.md"])
+        qa = json.loads(self.call("brief", "implementation", "--step", "qa", "--project", "app").stdout)
+        self.assertNotIn("project_rules", qa)
+        self.responses(answer(), answer(), answer("rework", report={"F1": "기존 원본과 중복"}),
+                       answer(), answer(), answer(evidence=["재실행 통과"]))
+        run = json.loads(self.call("start", "implementation", "--project", "app", "--task", "설정 저장").stdout)
+        self.assertEqual(run["state"], "completed")
+        calls = [json.loads(line)[2] for line in self.trace.read_text().splitlines()]
+        self.assertEqual(calls[2]["project_rules"], brief["project_rules"])
+        self.assertEqual(calls[3]["prior"][-1]["report"]["F1"], "기존 원본과 중복")
+        for role in (PLUGIN / "agents").glob("*.md"):
+            self.assertIn("## 기본 평가 기준과 보고 형식", role.read_text(), role.name)
+
+    def test_project_rules_are_identical_in_brief_and_worker_and_gate_handoff(self):
+        state = self.app / ".blue-harness"
+        state.mkdir()
+        (self.app / "review.md").write_text("현상 → 원인 → 영향")
+        (state / "rules.json").write_text(json.dumps({
+            "common": {"instructions": ["모바일 팀 규칙"]},
+            "workflows": {"implementation": {"instructions": ["호환성 확인"]}},
+            "roles": {"reviewer": {"required_fields": ["재현"], "template": "기본 리뷰"}},
+            "skills": {"code-review": {"instructions": ["최소 입력 제시"]}},
+            "steps": {"implementation/review": {"template_file": "review.md", "required_fields": ["영향"]}}
+        }))
+        brief = json.loads(self.call("brief", "implementation", "--step", "review", "--project", "app").stdout)
+        rules = brief["project_rules"]
+        self.assertEqual(rules["instructions"], ["모바일 팀 규칙", "호환성 확인", "최소 입력 제시"])
+        self.assertEqual(rules["required_fields"], ["재현", "영향"])
+        self.assertEqual(rules["template"], "현상 → 원인 → 영향")
+        self.responses(answer(), answer(), answer(report={"재현": "빈 입력"}))
+        failed = json.loads(self.call("start", "implementation", "--project", "app",
+                                      "--task", "구현", check=False).stdout)
+        self.assertEqual(failed["state"], "failed")
+        self.assertIn("영향", failed["reason"])
+        calls = [json.loads(line)[2] for line in self.trace.read_text().splitlines()]
+        self.assertEqual(calls[-1]["project_rules"], rules)
+        self.assertNotIn("required_fields", calls[0]["project_rules"])
+        report = {"재현": "빈 입력", "영향": "앱 시작"}
+        self.responses(answer(report=report), answer(evidence=["검사 통과"]))
+        resumed = json.loads(self.call("resume", failed["id"], "--answer", "누락 항목 보완").stdout)
+        self.assertEqual(resumed["state"], "completed")
+        qa = json.loads(self.trace.read_text().splitlines()[-1])[2]
+        self.assertEqual(qa["prior"][-1]["report"], report)
+        self.assertEqual(qa["prior"][-1]["project_rules"], rules)
+        incomplete = next(h for h in qa["prior"] if h["status"] == "incomplete_report")
+        self.assertEqual(incomplete["report"], {"재현": "빈 입력"})
+        self.assertNotIn("required_fields", qa["project_rules"])
+        other = json.loads(self.call("brief", "policy-change", "--step", "review", "--topic", "환불",
+                                     "--project", "app").stdout)
+        self.assertNotIn("project_rules", other)
+        draft = json.loads(self.call("brief", "policy-change", "--step", "issue-draft", "--topic", "환불",
+                                     "--issue-project", "app").stdout)
+        self.assertEqual(draft["project_rules"]["instructions"], ["모바일 팀 규칙"])
+        brief_file = self.root / "brief.json"
+        response = self.root / "response.json"
+        brief_file.write_text(json.dumps(brief))
+        cmd = [sys.executable, str(CLI), "rules", "check", "--brief", str(brief_file), "--result", str(response)]
+        for result, expected in [(answer(), 1), (answer(report=report), 0), (answer(status="blocked"), 0)]:
+            response.write_text(json.dumps(result))
+            self.assertEqual(subprocess.run(cmd, cwd=self.root, capture_output=True).returncode, expected)
+
+    def test_orca_brief_and_all_workflow_definitions(self):
+        names = json.loads(self.call("list").stdout)
+        self.assertEqual(len(names), 8)
+        for name in names:
+            self.assertTrue(json.loads(self.call("show", name).stdout))
+        brief = json.loads(self.call("brief", "policy-change", "--step", "policy", "--topic", "환불").stdout)
+        self.assertEqual((brief["runtime"], brief["working_directory"], brief["skill"]),
+                         ("codex", str(self.docs), "policy-change"))
+        self.assertIn("정책", brief["instructions"])
+        self.assertFalse(self.trace.exists())
+        self.assertFalse((self.root / ".blue-harness/runtime").exists())
+        self.call("notify", "on")
+        notice = self.call("announce", "policy-change", "--step", "policy", "--dispatch", "fixture-dispatch",
+                           "--runtime", "codex", "--event", "started").stdout
+        self.assertIn("Orca → policy", notice)
+        self.assertIn("policy-change | codex", notice)
+        self.assertEqual(json.loads(self.call("status").stdout), [])
+        self.assertFalse(self.trace.exists())
+
+    def test_routed_policy_workflow_and_events(self):
+        self.call("notify", "on")
+        self.responses(answer(route="policy-change", topic="환불"), answer(flags={"design": False, "plan": False}),
+                       answer(edit="# 환불 정책\n14일"), answer(), answer(), answer())
+        result = json.loads(self.call("start", "auto", "--task", "환불 기간을 14일로", "--host", "claude").stdout)
+        self.assertEqual(result["state"], "completed")
+        calls = [json.loads(line) for line in self.trace.read_text().splitlines()]
+        self.assertEqual(calls[2][0:2], ["codex", str(self.docs)])
+        self.assertIn("14일", (self.docs / "terms.md").read_text())
+        events = self.call("watch", result["id"]).stdout
+        self.assertIn("스킬 policy-change | codex", events)
+        self.assertIn("design 조건에 따라 생략", events)
+        self.assertIn("로컬 워크플로우 완료", events)
+        if sys.platform == "darwin":
+            self.assertTrue(self.notices.exists())
+
+    def test_decision_wait_resume_and_cancel(self):
+        self.responses(answer())
+        run = json.loads(self.call("start", "decision-resolution", "--topic", "환불", "--task", "대표 권한").stdout)
+        self.assertEqual(run["state"], "waiting")
+        refused = self.call("resume", run["id"], "--answer", "확인 중", check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.responses(answer(flags={"design": True, "plan": True}), *[answer() for _ in range(6)])
+        result = json.loads(self.call("resume", run["id"], "--answer", "대표만 허용", "--approve").stdout)
+        self.assertEqual(result["state"], "completed")
+        state = json.loads(self.call("status", run["id"]).stdout)
+        self.assertIn("대표만 허용", str(state["history"]))
+        self.responses(answer(status="blocked"))
+        blocked = json.loads(self.call("start", "implementation", "--task", "작업").stdout)
+        self.assertEqual(json.loads(self.call("cancel", blocked["id"], "--reason", "사용자 취소").stdout)["state"],
+                         "cancelled")
+        self.assertNotEqual(self.call("resume", blocked["id"], "--answer", "retry", check=False).returncode, 0)
+
+    def test_worktree_rework_and_qa_evidence(self):
+        subprocess.run(["git", "init", "-q"], cwd=self.app, check=True)
+        subprocess.run(["git", "add", "package.json"], cwd=self.app, check=True)
+        subprocess.run(["git", "-c", "user.name=Harness", "-c", "user.email=test@example.invalid",
+                        "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"], cwd=self.app, check=True)
+        self.responses(answer(), answer(), answer(status="rework"), answer(), answer(), answer())
+        run = json.loads(self.call("start", "implementation", "--worktree", "--project", "app",
+                                   "--task", "기능 구현", check=False).stdout)
+        self.assertEqual(run["state"], "failed")
+        self.assertIn("QA", run["reason"])
+        self.assertNotEqual(Path(run["directory"]), self.app)
+        self.responses(answer(evidence=["테스트 3개 통과"]))
+        resumed = json.loads(self.call("resume", run["id"], "--answer", "재검증").stdout)
+        self.assertEqual(resumed["state"], "completed")
+        state = json.loads(self.call("status", run["id"]).stdout)
+        self.assertEqual(state["reworks"], 1)
+        self.assertEqual(state["history"][-1]["evidence"], ["테스트 3개 통과"])
+
+    def test_feature_technical_bug_and_recovery(self):
+        for name, responses in (
+            ("feature-request", [answer(flags={"design": False, "plan": True}), *[answer() for _ in range(4)]]),
+            ("technical-change", [answer() for _ in range(4)]),
+            ("bug-fix", [answer(), answer("already_implemented"), answer(), answer(evidence=["실행 결과 일치"])]),
+            ("recovery", [answer(), answer()]),
+        ):
+            with self.subTest(name=name):
+                self.responses(*responses)
+                result = json.loads(self.call("start", name, "--project", "app", "--task", "점검").stdout)
+                self.assertEqual(result["state"], "completed")
+                self.assertEqual(json.loads(self.queue.read_text()), [])
+
+    def issue_fixture(self):
+        directory = self.app / ".blue-harness"
+        directory.mkdir()
+        (self.app / "ticket.md").write_text("## 재현\n{{steps}}\n\n## 완료\n{{acceptance}}")
+        cfg = {"repository": "example/mobile", "title": "[{{kind}}] {{title}}",
+               "instructions": ["재현 절차는 번호 목록으로 쓴다."],
+               "body_template": "ticket.md", "labels": ["team:app", "type:{{kind}}"]}
+        (directory / "issues.json").write_text(json.dumps(cfg))
+        self.remote = self.trace.parent / "remote.json"
+        stub = self.trace.parent / "gh"
+        stub.write_text("""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+assert args[:3] == ["api", "--hostname", "github.com"]
+endpoint = args[3]
+remote = Path(os.environ["GH_FIXTURE"])
+if "--method" in args:
+    assert args[args.index("--method")+1] == "POST"
+    assert args[args.index("--input")+1] == "-"
+    assert endpoint == "repos/example/mobile/issues"
+    if remote.exists():
+        sys.exit("duplicate POST")
+    payload = json.load(sys.stdin)
+    issue = {**payload, "labels": [{"name": n} for n in payload["labels"]], "number": 37,
+             "html_url":"https://github.com/example/mobile/issues/37"}
+    remote.write_text(json.dumps(issue))
+    if os.environ.get("GH_LOST"):
+        sys.exit("connection reset after request")
+    print(json.dumps(issue))
+elif "--paginate" in args:
+    assert "state=all" in endpoint and "--jq" in args
+    if remote.exists():
+        issue = json.loads(remote.read_text())
+        assert issue["body"].splitlines()[-1] in args[-1]
+        print(json.dumps(issue))
+else:
+    assert endpoint.startswith("repos/example/mobile")
+    print("example/mobile" if endpoint == "repos/example/mobile" else "{}")
+""")
+        stub.chmod(0o755)
+        self.env["GH_FIXTURE"] = str(self.remote)
+        return {"kind": "bug", "title": "설정 복구", "steps": "앱 재시작", "acceptance": "꺼짐 유지"}
+
+    def test_standalone_issue_and_orca_reuse(self):
+        fields = self.issue_fixture()
+        self.responses(answer(fields=fields))
+        result = json.loads(self.call("start", "issue-create", "--project", "app", "--task", "이슈 생성").stdout)
+        self.assertEqual(result["issue"], {"repository": "example/mobile", "number": 37,
+                                          "url": "https://github.com/example/mobile/issues/37"})
+        remote = json.loads(self.remote.read_text())
+        self.assertEqual(remote["title"], "[bug] 설정 복구")
+        self.assertEqual(remote["body"].split("\n\n<!--")[0], "## 재현\n앱 재시작\n\n## 완료\n꺼짐 유지")
+        self.assertEqual([v["name"] for v in remote["labels"]], ["team:app", "type:bug"])
+        state = json.loads(self.call("status", result["id"]).stdout)
+        self.assertEqual(state["history"][-1]["issue"], result["issue"])
+        # A separate Orca request uses the same coordinator action and caches its own receipt.
+        self.remote.unlink()
+        brief = json.loads(self.call("brief", "policy-change", "--step", "issue-publish",
+                                     "--topic", "환불", "--issue-project", "app").stdout)
+        self.assertEqual((brief["action"], brief["issue_project"]), ("github-create", "app"))
+        self.assertIn("{{steps}}", brief["issue_format"]["body"])
+        rules = ["재현 절차는 번호 목록으로 쓴다."]
+        self.assertEqual(brief["issue_format"]["instructions"], rules)
+        local_context = json.loads(self.trace.read_text().splitlines()[0])[2]
+        self.assertEqual(local_context["issue_format"]["instructions"], rules)
+        other_brief = json.loads(self.call("brief", "issue-create", "--step", "issue-draft",
+                                           "--project", "product").stdout)
+        self.assertNotIn("instructions", other_brief["issue_format"])
+        self.assertNotIn(rules[0], remote["body"])
+        f = self.trace.parent / "fields.json"
+        f.write_text(json.dumps(fields))
+        args = ("publish-issue", "--project", "app", "--request-id", "orca-run/task1", "--fields-file", str(f))
+        self.assertEqual(json.loads(self.call(*args).stdout), result["issue"])
+        self.assertEqual(json.loads(self.call(*args).stdout), result["issue"])
+        other = self.call("publish-issue", "--project", "product", "--request-id", "orca-run/task1",
+                          "--fields-file", str(f), check=False)
+        self.assertNotEqual(other.returncode, 0)
+
+    def test_issue_lost_response_recovers_at_publish(self):
+        fields = self.issue_fixture()
+        self.env["GH_LOST"] = "yes"
+        self.responses(answer(flags={"design": False, "plan": False}), answer(), answer(), answer(),
+                       answer(fields=fields))
+        failed = json.loads(self.call("start", "policy-change", "--publish-issue", "--topic", "환불",
+                                      "--issue-project", "app", "--task", "정책과 후속 이슈", check=False).stdout)
+        self.assertEqual((failed["state"], failed["current"]["step"]), ("failed", "issue-publish"))
+        self.assertTrue(self.remote.exists())
+        result = json.loads(self.call("resume", failed["id"], "--answer", "기존 게시 결과 확인").stdout)
+        self.assertEqual((result["state"], result["issue"]["number"]), ("completed", 37))
+
+    def test_unconfirmed_post_and_missing_labels_keep_original_issue(self):
+        fields = self.issue_fixture()
+        self.env["GH_LOST"] = "yes"
+        self.responses(answer(fields=fields))
+        failed = json.loads(self.call("start", "issue-create", "--project", "app", "--task", "등록",
+                                      check=False).stdout)
+        created = json.loads(self.remote.read_text())
+        self.remote.unlink()
+        unknown = json.loads(self.call("resume", failed["id"], "--answer", "확인", check=False).stdout)
+        self.assertIn("--retry-unconfirmed", unknown["reason"])
+        self.assertFalse(self.remote.exists())
+        labels = created["labels"]
+        created["labels"] = []
+        self.remote.write_text(json.dumps(created))
+        partial = json.loads(self.call("resume", failed["id"], "--answer", "재조회", check=False).stdout)
+        self.assertIn("https://github.com/example/mobile/issues/37", partial["reason"])
+        self.assertIn("team:app", partial["reason"])
+        created["labels"] = labels
+        self.remote.write_text(json.dumps(created))
+        recovered = json.loads(self.call("resume", failed["id"], "--answer", "라벨 확인").stdout)
+        self.assertEqual(recovered["issue"]["number"], 37)
+
+    def test_draft_only_and_missing_custom_field(self):
+        fields = self.issue_fixture()
+        self.responses(*[answer() for _ in range(3)], answer(fields=fields))
+        draft = json.loads(self.call("start", "technical-change", "--project", "app", "--task", "초안만").stdout)
+        self.assertEqual(draft["state"], "completed")
+        self.assertNotIn("issue", draft)
+        history = json.loads(self.call("status", draft["id"]).stdout)["history"]
+        self.assertEqual(history[-1]["draft"]["labels"], ["team:app", "type:bug"])
+        del fields["acceptance"]
+        self.responses(answer(fields=fields))
+        fail = json.loads(self.call("start", "issue-create", "--project", "app", "--task", "생성", check=False).stdout)
+        self.assertIn("acceptance", fail["reason"])
+        self.assertFalse(self.remote.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

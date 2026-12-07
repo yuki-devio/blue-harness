@@ -1,0 +1,14 @@
+{
+  "name": "bug-fix",
+  "steps": [
+    {
+      "id": "reproduce",
+      "agent": "preflight",
+      "skill": "qa-testing",
+      "task": "결함 재현 조건, 기대 동작, 현재 결과를 확인한다. 제품 동작이 미정이면 decision으로 반환한다."
+    },
+    {
+      "include": "implementation"
+    }
+  ]
+}

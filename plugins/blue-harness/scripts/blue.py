@@ -1,0 +1,278 @@
+"""Blue Harness CLI. Python 3.8+, standard library only."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+import rules
+import workspace
+import workflow
+
+PLUGIN = Path(__file__).resolve().parents[1]
+RUNTIMES = ("claude", "codex")
+ROLES = rules.ROLES
+
+
+def project_root(catalog_root=None):
+    proc = subprocess.run(["git", "rev-parse", "--show-toplevel"],
+                          capture_output=True, text=True)
+    if proc.returncode:
+        if catalog_root:
+            return catalog_root
+        raise ValueError("대상 Git 프로젝트 안에서 실행하거나 상위 폴더에서 init을 먼저 실행하세요.")
+    root = Path(proc.stdout.rstrip("\r\n"))
+    if catalog_root and root != catalog_root and catalog_root not in root.parents:
+        return catalog_root
+    return root
+
+
+def settings(root):
+    path = root / ".blue-harness.json"
+    config = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    if not isinstance(config, dict) or config.keys() - {"primary", "agents"}:
+        raise ValueError(f"{path}: primary, agents만 설정할 수 있습니다.")
+    primary = config.get("primary", "claude")
+    agents = config.get("agents", {})
+    if primary not in RUNTIMES or not isinstance(agents, dict):
+        raise ValueError(f"{path}: primary는 claude 또는 codex, agents는 객체입니다.")
+    for role, runtime in agents.items():
+        if role not in ROLES or runtime not in RUNTIMES:
+            raise ValueError(f"{path}: 지원하지 않는 역할 또는 실행기 {role}={runtime}")
+    return primary, agents
+
+
+def role_definition(role):
+    source = (PLUGIN / "agents" / (role + ".md")).read_text(encoding="utf-8")
+    _, front, body = source.split("---\n", 2)
+    description = next(line[len("description: "):] for line in front.splitlines()
+                       if line.startswith("description: "))
+    return description, body.strip()
+
+
+def register_codex(root):
+    directory = root / ".codex" / "agents"
+    if (root / ".codex").is_symlink() or directory.is_symlink():
+        raise ValueError(f"심볼릭 링크 대상에 쓸 수 없습니다: {directory}")
+    pending = {}
+    upgrades = {}
+    for role in ROLES:
+        name = "blue_" + role
+        description, instructions = role_definition(role)
+        fields = dict(name=name, description=description, developer_instructions=instructions)
+        content = "".join(f"{key} = {json.dumps(value, ensure_ascii=False)}\n"
+                          for key, value in fields.items())
+        target = directory / (name + ".toml")
+        if target.is_symlink():
+            raise ValueError(f"기존 에이전트와 충돌합니다: {target}")
+        if not target.exists():
+            pending[target] = content
+            continue
+        old = target.read_text(encoding="utf-8")
+        if old == content:
+            continue
+        # 0.4 generated the same TOML with the role body before the new rubric.
+        legacy_body = instructions.partition("\n\n## 기본 평가 기준과 보고 형식")[0]
+        legacy = content.replace(json.dumps(instructions, ensure_ascii=False), json.dumps(legacy_body, ensure_ascii=False))
+        if old != legacy:
+            raise ValueError(f"기존 에이전트와 충돌합니다: {target}")
+        upgrades[target] = (old, content)
+    directory.mkdir(parents=True, exist_ok=True)
+    for path, content in pending.items():
+        with path.open("x", encoding="utf-8") as file:
+            file.write(content)
+    for path, (old, content) in upgrades.items():
+        if path.is_symlink() or path.read_text(encoding="utf-8") != old:
+            raise ValueError(f"등록 중 에이전트가 변경됐습니다: {path}")
+        with tempfile.NamedTemporaryFile(mode="w", dir=directory, encoding="utf-8", delete=False) as file:
+            temp = Path(file.name)
+            try:
+                file.write(content)
+                file.flush()
+                temp.replace(path)
+            finally:
+                temp.unlink(missing_ok=True)
+    print(f"{directory} 에이전트 {len(ROLES)}개 확인, 신규 {len(pending)}개, 기본 지침 갱신 {len(upgrades)}개")
+
+
+def run_role(runtime, role, task, root, context="", skill=None):
+    if os.environ.get("BLUE_HARNESS_CHILD") == "1":
+        raise ValueError("위임받은 에이전트는 현재 단계를 직접 수행하세요.")
+    _, instructions = role_definition(role)
+    common_rules = (PLUGIN / "AGENTS.md").read_text(encoding="utf-8")
+    prompt = (f"{common_rules}\n\n## 위임된 역할 — {role}\n{instructions}\n"
+              "이 단계를 직접 수행하고 결과를 반환한다. 추가 실행기를 시작하지 않는다.\n"
+              f"{context}\n## 작업 및 인수 조건\n{task}\n")
+    writable = role in ("implementer", "developer", "specification", "architect", "policy", "qa")
+    if skill:
+        prompt += "\n" + (PLUGIN / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
+    project_rules = rules.resolve(root, role, skill)
+    if project_rules:
+        prompt += "\n" + rules.prompt(project_rules) + "\nproject_rules=" + json.dumps(project_rules, ensure_ascii=False)
+    if not project_rules.get("required_fields"):
+        return run_cli(runtime, root, prompt, writable=writable)
+    prompt += "\nJSON 객체 하나로 status, summary, report를 반환한다. 상태는 ok, blocked, decision, rework 또는 already_implemented 중 하나다."
+    response = run_cli(runtime, root, prompt, writable=writable, capture=True)
+    if response.returncode:
+        return response.returncode if response.returncode >= 0 else 128 - response.returncode
+    result = workflow.read_result(response.stdout.decode("utf-8"))
+    rules.check(project_rules, result)
+    workflow.emit(result)
+    return 0
+
+
+def run_cli(runtime, root, prompt, writable, capture=False):
+    if runtime == "codex":
+        sandbox = "workspace-write" if writable else "read-only"
+        args = ["codex", "exec", "--sandbox", sandbox]
+        if subprocess.run(["git", "rev-parse", "--git-dir"], cwd=root,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+            args.append("--skip-git-repo-check")
+        args.append("-")
+    else:
+        args = ["claude", "-p", "--output-format", "text"]
+        if not writable:
+            args += ["--permission-mode", "plan"]
+    result = subprocess.run(args, cwd=root, input=prompt.encode("utf-8"),
+                            env={**os.environ, "BLUE_HARNESS_CHILD": "1"},
+                            stdout=subprocess.PIPE if capture else None)
+    if capture:
+        return result
+    return result.returncode if result.returncode >= 0 else 128 - result.returncode
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Blue Harness 실행기 선택")
+    commands = parser.add_subparsers(dest="action", required=True)
+    init = commands.add_parser("init", help="지정 폴더 아래의 프로젝트와 정책 문서 후보 분석")
+    init.add_argument("folder", nargs="?", default=".")
+    init.add_argument("--scan-only", action="store_true", help="모델 호출 없이 프로젝트 목록만 갱신")
+    init.add_argument("--runtime", choices=RUNTIMES, help="분석에 사용할 CLI")
+    lookup = commands.add_parser("policy-target", help="등록된 정책의 작업 위치와 원본 확인")
+    lookup.add_argument("--topic", required=True)
+    lookup.add_argument("--workspace", help="init을 실행한 워크스페이스 경로")
+    start = commands.add_parser("start", help="주 실행기로 대화 시작")
+    start.add_argument("--runtime", choices=RUNTIMES)
+    for name in ("resolve", "run"):
+        sub = commands.add_parser(name, help="역할 실행기 조회" if name == "resolve" else "역할 작업 실행")
+        sub.add_argument("role", choices=ROLES)
+        sub.add_argument("--project", help="대상 프로젝트의 워크스페이스 상대 경로")
+        sub.add_argument("--host", choices=RUNTIMES, help="현재 대화 실행기")
+        sub.add_argument("--runtime", choices=RUNTIMES, help="이번 역할 실행기")
+        if name == "run":
+            sub.add_argument("--skill", choices=rules.SKILLS)
+            sub.add_argument("--topic", help="policy 역할에 필요한 정책 키")
+            sub.add_argument("--task", help="생략하면 표준 입력에서 읽기")
+    rules.arguments(commands)
+    workflow.arguments(commands)
+    commands.add_parser("register-codex", help="이 프로젝트에 Codex 네이티브 역할 등록")
+    args = parser.parse_args()
+    if args.action == "init":
+        directory = Path(args.folder).resolve(strict=True)
+        if not directory.is_dir():
+            raise ValueError(f"폴더를 지정하세요: {directory}")
+        if not args.scan_only:
+            if os.environ.get("BLUE_HARNESS_CHILD") == "1":
+                raise ValueError("init 분석 중에는 --scan-only를 사용하세요.")
+            runtime = args.runtime or settings(directory)[0]
+            instructions = (PLUGIN / "skills/init/SKILL.md").read_text(encoding="utf-8")
+            prompt = (f"현재 작업 폴더에서 아래 Blue Harness 초기화 절차를 직접 완료한다. "
+                      f"스캔 스크립트의 절대 경로는 {Path(__file__).resolve()} 이다.\n{instructions}")
+            status = run_cli(runtime, directory, prompt, writable=True)
+            if status:
+                return status
+            if not (workspace.state_dir(directory) / "ownership.json").is_file():
+                raise ValueError("분석 결과 ownership.json이 없습니다. 실행기의 쓰기 권한과 출력을 확인하세요.")
+        index = workspace.initialize(directory)
+        print(json.dumps(index, ensure_ascii=False, indent=2))
+        return 0
+    catalog_root = workspace.find_root(Path.cwd())
+    if getattr(args, "workspace", None):
+        catalog_root = Path(args.workspace).resolve(strict=True)
+        if not (workspace.state_dir(catalog_root) / workspace.INDEX).is_file():
+            raise ValueError("--workspace에는 init을 실행한 상위 폴더를 지정하세요.")
+    if args.action == "policy-target":
+        print(json.dumps(workspace.target(catalog_root, args.topic), ensure_ascii=False))
+        return 0
+    if args.action == "rules" and args.operation == "check":
+        brief = workspace.read_object(Path(args.brief))
+        if not all(brief.get(key) for key in ("workflow", "id", "agent")):
+            raise ValueError("--brief에는 workflow brief로 조회한 에이전트 단계를 전달하세요.")
+        result = workflow.read_result(Path(args.result).read_text(encoding="utf-8"))
+        rules.check(brief.get("project_rules", {}), result)
+        print("단계 결과의 필수 항목 확인")
+        return 0
+    if args.action == "workflow" and args.operation in {"list", "show"}:
+        return workflow.command(args, catalog_root or Path.cwd(), Path.cwd(), run_cli, settings)
+    if catalog_root and args.action in {"rules", "workflow", "run", "resolve"}:
+        index = workspace.read_object(workspace.state_dir(catalog_root) / workspace.INDEX)
+        boundaries = {catalog_root / entry["path"] for entry in index["projects"]}
+        root = workspace.owner_of(Path.cwd(), boundaries) or project_root(catalog_root)
+    elif args.action == "workflow" and args.operation == "brief":
+        try:
+            root = project_root()
+        except ValueError:
+            root = Path.cwd()
+    else:
+        root = project_root(catalog_root)
+    if args.action in {"rules", "run", "resolve"} and args.project:
+        root = workspace.local_path(catalog_root or root, args.project, directory=True)
+    if args.action == "rules":
+        if args.operation == "validate":
+            rules.validate(root, rules.read(root), workflow.NAMES, workflow.steps)
+            print(f"{workspace.state_dir(root) / 'rules.json'} 규칙 확인")
+        elif args.operation == "set":
+            patch = json.load(sys.stdin) if args.file == "-" else workspace.read_object(Path(args.file))
+            rules.update(root, args.scope, args.name, patch, workflow.NAMES, workflow.steps)
+            print(f"{workspace.state_dir(root) / 'rules.json'} 저장 완료")
+        else:
+            workflow.emit(rules.resolve(root, args.role, args.skill))
+        return 0
+    if args.action == "workflow":
+        return workflow.command(args, catalog_root or root, root, run_cli, settings)
+    if args.action == "register-codex":
+        register_codex(root)
+        return 0
+    config_root = root if (root / ".blue-harness.json").exists() else catalog_root or root
+    if getattr(args, "role", None) == "policy" and catalog_root and (catalog_root / ".blue-harness.json").is_file():
+        config_root = catalog_root
+    primary, agents = settings(config_root)
+    if args.action == "start":
+        if os.environ.get("BLUE_HARNESS_CHILD") == "1":
+            raise ValueError("위임된 단계에서는 새 대화를 시작할 수 없습니다.")
+        runtime = args.runtime or primary
+        os.chdir(root)
+        os.execvp(runtime, [runtime])
+    runtime = args.runtime or agents.get(args.role) or args.host or primary
+    if args.action == "resolve":
+        print(runtime)
+        return 0
+    task = args.task
+    if task is None and not sys.stdin.isatty():
+        task = sys.stdin.read()
+    if not task or not task.strip():
+        raise ValueError("--task 또는 표준 입력으로 작업 내용을 전달하세요.")
+    context = ""
+    if args.role == "policy":
+        if not args.topic:
+            raise ValueError("policy 역할에는 --topic으로 확인된 정책 키를 지정하세요.")
+        destination = workspace.target(catalog_root, args.topic)
+        root = Path(destination["project"])
+        source = Path(destination["source"]).relative_to(root)
+        context = (f"정책 키: {args.topic}\n정책 원본(작업 디렉터리 기준): {source}\n"
+                   f"원본 안의 위치: {destination['locator']}\n"
+                   f"워크스페이스 기준 폴더: {catalog_root}\n"
+                   f"소유 프로젝트 문서 관례: {json.dumps(destination['documents'], ensure_ascii=False)}\n"
+                   f"영향 검토 문서: {json.dumps(destination['related'], ensure_ascii=False)}\n")
+    elif catalog_root:
+        context = f"프로젝트 목록과 역할: {catalog_root / workspace.STATE / workspace.INDEX}\n"
+    return run_role(runtime, args.role, task, root, context, args.skill)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (ValueError, OSError) as exc:
+        sys.exit(f"blue-harness: {exc}")

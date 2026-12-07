@@ -1,0 +1,255 @@
+# Blue Harness
+
+같은 플러그인을 Claude Code와 Codex에서 사용한다. 계획, 정책 변경, 구현, 리뷰에 각각 실행기를 지정할 수 있다. 한 종류의 CLI만 쓰는 프로젝트는 그 CLI만 설치하면 된다.
+
+에이전트·스킬·워크플로우·훅·스크립트의 역할과 파일 위치는 [구성요소 한 줄 안내](COMPONENTS.md)에서 확인할 수 있다.
+
+[상황별 작업 흐름도](WORKFLOWS.html)를 브라우저로 열고 작업 상황과 실행 경로(Orca 또는 일반 CLI)를 고르면 단계별 에이전트, 호출 스킬, 작업 내용과 완료 결과를 볼 수 있다. GitHub 이슈 링크 조회·새 이슈 등록, 정책 추가·변경, 기능 기획·구현, 버그 수정, 기술 설계, 결정 대기, 복구, 단독 리뷰를 다룬다.
+
+## 다른 컴퓨터에 설치
+
+Git, Python 3.8 이상, 사용할 CLI가 필요하다. 아래 명령은 macOS·Linux·WSL의 셸 기준이다. 역할 실행에는 선택한 CLI의 로그인이 필요하다. 아래에서 사용할 CLI의 명령을 실행하면 GitHub에서 플러그인을 설치한다.
+
+**Claude Code**
+
+```sh
+claude plugin marketplace add https://github.com/yuki-devio/blue-harness.git
+claude plugin install blue-harness@blue-tools
+claude plugin list
+```
+
+**Codex**
+
+```sh
+codex plugin marketplace add https://github.com/yuki-devio/blue-harness.git
+codex plugin add blue-harness@blue-tools
+codex plugin list --marketplace blue-tools
+```
+
+로컬 복사본이나 ZIP으로 설치하려면 이 README와 숨김 폴더 `.agents`, `.claude-plugin`이 있는 디렉터리에서 첫 명령의 URL 자리에 `"$PWD"`를 사용한다. 두 CLI에서 모두 대화하려면 각각 설치한다. 설치 후 작업할 Git 프로젝트에서 새 세션을 연다. Claude Code는 플러그인 에이전트와 스킬을 읽는다. Codex에서 세션 시작 규칙을 자동으로 읽으려면 `/hooks`에서 Blue Harness의 SessionStart 훅을 검토하고 신뢰한 뒤 새 세션을 연다. 훅은 패키지에 포함된 공통 규칙을 세션에 전달한다. 프로젝트 파일에 쓰는 작업은 별도로 요청할 때만 수행한다.
+
+## 여러 프로젝트 초기화와 정책 변경
+
+플러그인 설치 후 **함께 사용할 프로젝트들을 담은 공통 상위 폴더**에서 새 대화를 연다. 이 폴더는 Git 저장소일 필요가 없다.
+
+1. Claude Code에서는 `/blue-harness:init`, Codex에서는 “Blue Harness init으로 이 폴더를 분석해줘”를 실행한다. 에이전트가 하위 저장소, 모노레포 패키지, 문서 전용 프로젝트의 역할을 조사한다. 파일 확장자와 무관하게 추가 검토할 디렉터리는 `candidate_directories`에 담는다. Flutter 앱, 공용 패키지, 데이터 파이프라인, 자체 제작 도구 등 각 프로젝트의 실제 책임을 `roles`, 사용 기술을 `technologies`에 자유롭게 기록한다. README와 매니페스트에서 근거를 찾고 실제 정책 ID·문서 링크·도메인 설명을 확인한다.
+2. 결과는 이 폴더의 `.blue-harness/workspace.json`(프로젝트 설명·역할·근거와 정책 후보)과 `.blue-harness/ownership.json`(확인된 소유권, 프로젝트별 문서 관례 및 관련 문서)에 저장된다. 문서 이름·포맷·갱신 방법과 근거 파일을 각 프로젝트의 `documents`에 보관한다. 단일 기획서, 도메인별 정책, 이슈 기반 체크리스트 등 팀에서 쓰는 방식을 따른다. 같은 저장소의 하위 linked worktree는 작업 사본으로 별도 표시한다. 원본이 둘로 보이면 init이 미확정 주제와 후보를 보고한다.
+3. 하위 프로젝트 어느 곳에서든 “Blue Harness로 환불 기한을 14일로 변경해줘”라고 요청한다. 정책 스킬이 주제를 등록된 키로 해석하고, 소유 프로젝트에서 정책 에이전트를 실행한다. 에이전트는 원본을 갱신하고, 설계·인수 조건·진행 중인 Step의 영향과 서비스별 후속 작업을 확인한다.
+4. 프로젝트 추가·이동 시 같은 상위 폴더에서 init을 다시 실행한다. 단순 재스캔은 ownership.json을 보존한다. 분석 중 기존 매핑이 실제 파일과 충돌하면 해당 원본을 재확인한다.
+
+예를 들어 기획 저장소의 환불 정책을 백엔드와 화면이 함께 참조하면 다음 형태가 된다. 각 경로와 ID는 해당 워크스페이스에서 확인한 값을 쓴다.
+
+```json
+{
+  "projects": {
+    "handbook": {"description": "결제 요구사항과 정책 원본 관리", "roles": ["기획", "정책 관리"],
+      "documents": {"기획서": {"usage": "정책은 같은 파일의 규칙 섹션에 반영한다.", "examples": ["handbook/billing/refunds.md"]},
+                    "작업 이슈": {"usage": "작업 계획과 체크리스트는 이슈 본문에 관리한다.", "examples": []}}}
+  },
+  "policies": {
+    "REFUND-01": {
+      "project": "handbook",
+      "source": "handbook/billing/refunds.md",
+      "related": {"acceptance": ["handbook/checkout/acceptance.md"]}
+    }
+  }
+}
+```
+
+터미널에서는 아래의 `BLUE_RUNNER`를 지정한 뒤 대상 상위 폴더에서 실행한다.
+
+```sh
+python3 "$BLUE_RUNNER" init . --runtime claude
+python3 "$BLUE_RUNNER" policy-target --topic REFUND-01
+python3 "$BLUE_RUNNER" run policy --topic REFUND-01 --runtime codex --task '환불 기한을 14일로 변경'
+```
+
+`init`은 선택한 CLI로 실제 문서를 읽고 소유권을 분석한다. `init --scan-only`는 모델 호출 없이 프로젝트 목록·후보와 기존 매핑의 유효성을 검사한다. 기존 정책 키에 원본이 없거나 이동한 경우 실행기는 정책 작업을 시작하기 전에 해당 경로를 보고한다.
+
+## 첫 작업
+
+작업할 프로젝트에서 Claude Code 또는 Codex를 열고 다음과 같이 요청한다.
+
+> Blue Harness setup으로 Claude Code를 주 실행기로 쓰고 리뷰만 Codex에 맡기게 설정해줘.
+
+> Blue Harness deliver로 빈 검색어에서 발생하는 오류를 수정해줘. 빈 검색어와 정상 검색어를 모두 검증해줘.
+
+Claude Code에서는 `/blue-harness:setup`, `/blue-harness:deliver`, `/blue-harness:route`로도 호출할 수 있다. 단일 역할만 원하면 “Blue Harness route로 현재 변경을 Codex reviewer에게 검토시켜줘”처럼 요청한다.
+
+| 역할 | 전달받는 내용 | 반환하는 내용 |
+| --- | --- | --- |
+| planner | 요청, 프로젝트 지침, 현재 동작 | 범위, 인수 기준, 검증 계획 |
+| implementer | 계획과 인수 기준 | 변경 파일, 실행한 검사와 결과 |
+| policy | 확인된 정책 키, 원본, 관련 문서 | 원본 변경, 문서 검증, 구현 영향 |
+| reviewer | 비교 기준, 변경 범위, 검증 증거 | 재현 가능한 결함, 미검증 항목 |
+
+## Orca 세션에서 지시하기
+
+> Orca 오케스트레이션으로 환불 정책을 14일로 바꿔줘. 프로젝트에서 쓰는 문서 형식을 따라줘.
+
+이 요청에서 **Orca가 세션을 열고 작업을 분배한다**. Blue Harness의 `orca-workflow` 스킬이 워크스페이스의 정책 원본과 policy-change 단계 정의를 읽는다. Orca 코디네이터가 영향 분석을 specification 워커에 배정한 뒤, 결과에 따라 결정 대기, policy 워커의 원본 수정, 필요한 설계·계획 변경, 독립 리뷰를 진행한다. 워커별 Claude Code·Codex 선택은 같은 프로젝트 설정에서 가져온다. Orca의 Run·Task·Dispatch에서 실제 배정과 질문·완료를 확인한다.
+
+별도의 모드 전환은 필요 없다. 일반 터미널 작업은 계속할 수 있다. 같은 요청의 같은 단계를 Orca와 독립 로컬 실행에 각각 배정할 때, 또는 서로 다른 작업이 같은 파일을 동시에 쓸 때는 중복 변경이 가능하다. Orca와의 연결에는 그 컴퓨터의 Orca 런타임과 orchestration 스킬이 필요하다. 버전에 맞는 CLI 가이드로 Run과 Dispatch를 만들며, 아래 두 명령은 코디네이터가 읽는 단계 정의와 작업 지침만 출력한다.
+
+```sh
+python3 "$BLUE_RUNNER" workflow show policy-change
+python3 "$BLUE_RUNNER" workflow brief policy-change --step impact --topic REFUND-01 --host claude
+```
+
+Orca worktree가 분석한 공통 폴더 밖에 있으면 `workflow --workspace /path/to/suite brief ...`로 기준 폴더를 지정한다. `working_directory`는 등록된 소유 프로젝트다. 별도 worktree에 배정하면 코디네이터는 저장소 기준 상대 경로가 그 worktree의 원본 문서를 가리키는지 확인한다.
+
+## 프로젝트별 작업 지침과 산출물 양식
+
+10개 에이전트에는 역할별 기본 평가 기준과 인계 형식이 있다. 리뷰에 쓰는 점수표, 중복 스키마 판정 예시와 역할별 기본 보고서는 [구성요소 안내](COMPONENTS.md#리뷰-판정과-역할별-인계-형식)에서 확인할 수 있다. 리뷰 단계는 프로젝트 루트에 기존 `REVIEW.md`가 있으면 읽어서 해당 규칙·검사 근거를 적용한다. 다른 경로의 팀 지침은 해당 범위에 `"instruction_files": ["docs/리뷰지침.md"]`로 연결한다.
+
+“앞으로 모바일 앱 QA는 재현 기기와 관찰 결과를 남겨 줘”, “백엔드의 기술 설계는 기존 설계 템플릿으로 작성해 줘”처럼 요청한다. `setup`이 해당 프로젝트의 `.blue-harness/rules.json`을 갱신한다. 규칙을 바꾼 뒤 다음 단계나 단일 역할 호출부터 새 내용을 읽는다. “이번 리뷰만” 지정한 조건은 그 요청에 전달한다. 팀원과 공유하려면 규칙 파일과 참조한 템플릿을 프로젝트 저장소에 포함한다.
+
+예를 들어 `apps/mobile/.blue-harness/rules.json`에 다음 설정을 저장할 수 있다. `template_file`은 그 프로젝트에 실제로 있는 UTF-8 파일의 상대 경로다.
+
+```json
+{
+  "common": {"instructions": ["변경 근거로 현행 요구사항의 항목을 인용한다."]},
+  "workflows": {"bug-fix": {"instructions": ["최초 제보의 재현 입력을 유지한다."]}},
+  "roles": {"reviewer": {"required_fields": ["검토 범위", "재현 근거"]}},
+  "skills": {"plan-generation": {"template_file": "docs/templates/작업계획.md"}},
+  "steps": {"bug-fix/qa": {
+    "template": "검증 환경 → 검증 절차 → 관찰 결과",
+    "required_fields": ["검증 환경", "관찰 결과"]
+  }}
+}
+```
+
+| 원하는 적용 범위 | 선택 예시 |
+| --- | --- |
+| 기획서·PRD의 요구사항 작성 단계 | `steps.feature-request/requirements` |
+| 정책 원본 편집과 인수 조건 갱신 | `steps.policy-change/policy`, `steps.policy-change/acceptance` |
+| 기술 설계, 작업 계획, 구현 절차 | `roles.architect`, `skills.plan-generation`, `skills.implement-step` |
+| 여러 워크플로우의 리뷰·QA | `roles.reviewer`, `roles.qa` |
+| 버그를 재현하는 단계 또는 버그 수정 후 QA만 | `steps.bug-fix/reproduce`, `steps.bug-fix/qa` |
+
+에이전트는 **공통 → 워크플로우 → 역할 → 스킬 → 워크플로우/단계** 순으로 지침과 필수 항목을 합친다. 템플릿은 일치하는 가장 구체적인 범위의 것을 사용한다. 지침은 원본 문서나 기존 팀 형식에 작업할 때도 적용된다. `required_fields`는 성공 보고서의 `report`에 있어야 하는 비어 있지 않은 문자열 항목이다. 로컬 실행기는 누락된 항목명을 알려 주고 해당 단계에서 멈춘다. 실제 작성 내용·동작의 적합성은 리뷰와 QA에서 확인한다. 완료한 단계의 보고서와 적용 범위는 `workflow status <ID>`에 남고 다음 단계로 전달된다.
+
+```sh
+# 프로젝트 지침 파일 전체와 참조 템플릿을 확인한다.
+python3 "$BLUE_RUNNER" rules validate --project apps/mobile
+
+# 단일 역할에 전달할 규칙과, 실제 버그 QA 단계에 전달할 규칙을 각각 확인한다.
+python3 "$BLUE_RUNNER" rules show --project apps/mobile --role reviewer
+python3 "$BLUE_RUNNER" workflow brief bug-fix --step qa --project apps/mobile
+
+# 한 범위의 요청한 키만 변경한다. 배열은 전달한 값으로 교체한다.
+python3 "$BLUE_RUNNER" rules set --project apps/mobile --scope roles --name reviewer <<'JSON'
+{"required_fields": ["검토 범위", "재현 근거", "미검증 항목"]}
+JSON
+```
+
+정책 작업은 `--topic`으로 확인한 원본 소유 프로젝트, 이슈 초안은 `--issue-project`가 지정한 프로젝트, 나머지는 작업 프로젝트의 설정을 읽는다. 로컬 worktree와 Orca 모두 초기화한 원래 프로젝트의 규칙을 사용한다. Orca는 같은 `workflow brief`를 워커에 전달하고, 코디네이터가 `rules check --brief brief.json --result result.json`으로 응답을 검사한다. GitHub에 게시할 본문·제목·라벨은 아래의 `issues.json`이 담당한다.
+
+## GitHub 이슈 생성과 프로젝트별 양식
+
+“모바일 앱의 알림 설정 버그를 **GitHub 이슈로 만들어 줘**”라고 하면 `planner`가 초안을 작성하고 `issue-publish` 단계가 GitHub에 등록한다. 완료 결과의 `issue.number`와 `issue.url`은 GitHub가 반환한 값이다. 게시할 컴퓨터에는 GitHub CLI(`gh`)와 해당 저장소에 이슈를 만들 수 있는 로그인이 필요하다.
+
+```sh
+# 이슈 한 건 생성
+python3 "$BLUE_RUNNER" workflow start issue-create --project apps/mobile --task '푸시 설정 복구 버그를 이슈로 등록'
+
+# 기획 프로젝트에서 정책을 바꾸고 후속 이슈는 모바일 팀 저장소에 생성
+python3 "$BLUE_RUNNER" workflow start policy-change --topic 환불 --publish-issue \
+  --issue-project apps/mobile --task '환불 기한을 14일로 바꾸고 앱 반영 이슈도 만들어 줘'
+```
+
+**양식은 이슈 담당 프로젝트에 저장한다.** 예를 들어 “모바일 프로젝트의 이슈 제목에는 유형을 대괄호로 붙이고, 본문은 재현 절차와 완료 조건으로 나눠 줘. 라벨은 `team:mobile`과 `type:유형`으로 저장해 줘”라고 요청하거나, `apps/mobile/.blue-harness/issues.json`을 직접 편집한다. 백엔드 프로젝트는 자신의 경로에 다른 설정을 둘 수 있다.
+
+```json
+{
+  "repository": "my-org/mobile",
+  "instructions": ["재현 절차는 번호 목록으로 쓴다.", "기대 동작과 관찰 결과를 구분한다."],
+  "title": "[{{kind}}] {{title}}",
+  "body": "## 재현 절차\n{{steps}}\n\n## 완료 조건\n{{acceptance}}",
+  "labels": ["team:mobile", "type:{{kind}}"]
+}
+```
+
+- `{{kind}}`, `{{steps}}`, `{{acceptance}}`처럼 팀이 쓰는 필드를 자유롭게 추가한다. 초안 단계가 요청과 작업 근거로 값을 채운다. 필요한 값이 빠지면 게시 전에 해당 필드명을 알려 준다.
+- `instructions`는 초안 에이전트가 따르는 작성 지침이다. 제목·본문·라벨의 형식은 게시 단계에서 실제 값으로 치환된다. 저장한 규칙은 해당 프로젝트의 다음 초안부터 사용한다. “이번 이슈만” 지정한 지시는 이번 초안에 적용한다. 팀에서 함께 사용할 설정과 템플릿은 대상 프로젝트의 Git에 포함해 공유할 수 있다.
+- 긴 본문은 `body` 대신 `"body_template": "docs/issue-body.md"`로 관리할 수 있다. 경로는 이슈 담당 프로젝트 기준이며 파일의 Markdown과 줄바꿈을 유지한다.
+- 설정 생략 시 제목은 `{{title}}`, 본문은 `{{body}}`, 기본 라벨은 빈 목록이다. 이번 요청에서 지정한 라벨은 기본 라벨에 추가된다. 게시 전에 대상 저장소에 각 라벨이 존재하는지 확인한다. `repository`를 생략하면 해당 프로젝트의 github.com `origin`을 사용한다.
+- “초안만 작성해 줘”는 기존 흐름의 초안 단계에서 끝난다. “이슈도 등록해 줘”는 `--publish-issue`로 게시까지 수행한다. 같은 실행이 중단되면 원래 ID로 재개한다. 응답이 끊긴 경우 게시 시 본문 끝에 붙인 숨은 실행 표시로 기존 이슈를 찾아 번호·링크를 복구한다.
+- Orca에서는 코디네이터가 초안 워커의 `fields`를 받아 같은 게시 명령을 호출한다. 재배정 때도 같은 Run과 논리적 이슈 식별자를 사용한다. 결과는 해당 Run에서, 로컬 CLI 결과는 `workflow status <실행 ID>`에서 확인한다.
+
+## 독립 CLI에서 실행하고 관찰하기
+
+```sh
+python3 "$BLUE_RUNNER" workflow list
+python3 "$BLUE_RUNNER" workflow notify on
+python3 "$BLUE_RUNNER" workflow start policy-change --topic REFUND-01 --task '환불 기간을 14일로 변경'
+```
+
+실행 터미널에는 `오케스트레이터 → specification | impact | 스킬 impact-analysis | claude`처럼 단계 전환이 표시된다. macOS에서 `notify on`을 켜면 같은 전환을 시스템 알림으로 요청한다. 배너 표시는 macOS 알림 설정을 따른다. `notify off`로 끈다. 다른 터미널에서 아래 명령으로 로컬 실행을 관찰한다.
+
+```sh
+python3 "$BLUE_RUNNER" workflow status
+python3 "$BLUE_RUNNER" workflow watch <실행ID>
+python3 "$BLUE_RUNNER" workflow status <실행ID>
+python3 "$BLUE_RUNNER" workflow resume <실행ID> --answer '대표만 허용하기로 승인' --approve
+python3 "$BLUE_RUNNER" workflow cancel <실행ID> --reason '정책 변경 철회'
+```
+
+실행 상태·결정·단계별 근거는 해당 워크스페이스의 `.blue-harness/runtime/workflows.sqlite3`에 저장한다. 모델 응답 오류나 검사 차단은 원인을 확인한 후 같은 ID로 재개한다. 리뷰와 QA의 재작업은 최대 세 번 자동으로 돌아가며, QA 통과에는 실행 근거가 필요하다. 실행 중 프로세스가 종료되면 status에서 중단 상태를 확인하고 실제 변경과 남은 프로세스를 확인한 뒤 재개한다. watch는 독립 CLI의 실행 기록을 읽는다. Orca로 지시한 작업의 진행은 Orca에서 본다. orca-workflow 코디네이터는 확인한 Dispatch 전환을 `workflow announce`로 전달해 같은 터미널 표시와 선택적 macOS 알림을 사용한다. 알림 명령은 워커를 실행하거나 Orca 상태를 변경하지 않는다.
+
+| 워크플로우 | 로컬 실행 단계 |
+| --- | --- |
+| issue-create | 프로젝트 양식으로 초안 작성 → GitHub 이슈 생성 → 번호·URL 반환 |
+| feature-request | 영향 분석, 요구사항·조건부 설계, 계획, 문서 리뷰, 이슈 초안 |
+| policy-change | 원본·영향 분석, 정책 반영, 조건부 설계, 인수 조건, 조건부 계획, 리뷰, 이슈 초안 |
+| technical-change | 기술 영향 분석, 설계 반영, 리뷰, 후속 작업 초안 |
+| implementation | 구현 전 점검, 구현 및 로컬 검사, 독립 리뷰, QA |
+| bug-fix | 재현 후 implementation 단계 실행 |
+| decision-resolution | 선택지 분석, 사용자 결정 대기, 같은 실행에서 policy-change 단계 진행 |
+| recovery | 중단된 실행의 코드·문서 상태 확인, 원래 실행을 위한 재개 계획 |
+
+`workflow start auto --task '...'`는 router 에이전트로 업무를 분류한다. 명확한 업무는 이름을 직접 지정할 수 있다. 구현·기획 작업에는 `--project`로 대상 프로젝트 상대 경로를 지정한다. `--worktree`는 명시적으로 요청할 때 해당 저장소의 현재 커밋에서 별도 로컬 브랜치와 worktree를 만든다. 기존 미커밋 작업이 필요하면 현재 경로에서 실행한다. 이슈 게시 요청은 GitHub 이슈 생성과 번호·링크 반환까지 수행한다. PR 병합, 배포, Discord, 상시 스케줄러는 별도 운영 연동 범위다.
+
+### 구성요소
+
+업무 역할은 router, specification, architect, planner, preflight, developer, reviewer, qa이며, 정책 원본 편집 전용 policy와 기존 단일 역할 implementer도 제공한다. 역할별 CLI는 `.blue-harness.json`의 agents에 지정한다. 워크플로우 정의는 [workflows](plugins/blue-harness/workflows), 역할 원본은 [agents](plugins/blue-harness/agents), 단계별 절차와 호출 진입점은 [skills](plugins/blue-harness/skills)에 있다. 공유 대화에서 설명한 역할과 단계 경계를 적용했다. 배포에는 Python 표준 라이브러리가 바로 읽을 수 있는 JSON 워크플로우를 사용한다.
+
+## 프로젝트별 실행기
+
+작업할 Git 프로젝트 루트의 `.blue-harness.json`에서 설정한다. 워크스페이스 전체의 정책 실행기는 공통 상위 폴더의 파일에 `"agents": {"policy": "codex"}`처럼 지정한다. 팀에서 같은 배치를 쓰려면 이 파일을 해당 프로젝트의 버전 관리에 포함한다.
+
+```json
+{
+  "primary": "claude",
+  "agents": {"reviewer": "codex"}
+}
+```
+
+`primary`는 하네스의 `start`가 여는 실행기다. 생략하면 Claude Code를 연다. 역할을 수행할 때에는 이번 요청의 `--runtime`, 해당 역할의 `agents` 값, 현재 대화의 실행기(`--host`), `primary` 순으로 선택한다. 위 설정으로 Claude Code에서 시작하면 계획과 구현은 Claude Code가 맡고 리뷰는 Codex가 맡는다. `primary`와 `reviewer`의 값을 바꾸면 반대로 동작한다. 이미 열어 둔 대화의 호스트는 그 대화를 연 CLI다.
+
+터미널에서 직접 사용할 때는 압축을 푼 디렉터리에서 먼저 경로를 잡는다.
+
+```sh
+BLUE_RUNNER="$PWD/plugins/blue-harness/scripts/blue.py"
+```
+
+그 다음 **작업할 Git 프로젝트로 이동해서** 실행한다.
+
+```sh
+python3 "$BLUE_RUNNER" start
+python3 "$BLUE_RUNNER" start --runtime codex
+python3 "$BLUE_RUNNER" resolve reviewer --host claude
+python3 "$BLUE_RUNNER" run reviewer --runtime codex --task 'HEAD와 작업 트리를 비교해 회귀를 검토해줘'
+```
+
+각 `start` 명령은 선택한 대화를 연다. `run`은 한 역할을 별도 CLI 프로세스로 실행하고 결과와 종료 코드를 돌려준다. 대상 CLI의 권한 및 인증 설정을 사용한다. 검토와 계획에는 Codex의 read-only 샌드박스 또는 Claude Code의 plan 모드를 사용한다. 작업을 위임하면 지정한 도구의 모델 서비스가 해당 작업을 처리한다. 인증이나 권한 문제로 실패하면 원인을 해결하고 해당 단계부터 다시 실행한다.
+
+## 공통 지침과 네이티브 에이전트
+
+- [공통 AGENTS.md](plugins/blue-harness/AGENTS.md)는 새 세션의 훅과 위임 작업에 쓰인다. 기존 `harness` CLI가 있는 프로젝트에서는 `harness context` 결과를 활용한다. 다른 컴퓨터에서는 프로젝트 지침과 CI 설정에서 문서와 검증 명령을 찾는다.
+- [에이전트 정의](plugins/blue-harness/agents)는 두 실행기가 공유한다. Claude Code에서는 플러그인 에이전트로 바로 표시된다. Codex의 네이티브 목록에도 필요하면 대상 프로젝트에서 `python3 "$BLUE_RUNNER" register-codex`를 실행하고 새 세션을 연다. 등록된 각 역할에 대해 `.codex/agents/blue_*.toml`이 생성된다. 동일한 파일은 건너뛰고 내용이 다른 기존 파일은 충돌 경로를 표시한다. 이전 버전에서 직접 등록한 TOML도 이 보호를 받는다. 업그레이드 시 별도의 빈 Git 프로젝트에서 새 정의를 생성해 기존 TOML과 비교하고, 프로젝트에서 추가한 지침을 보존해 반영한다.
+- 네이티브 에이전트 이름을 직접 호출하면 현재 호스트가 실행한다. 프로젝트의 역할별 실행기 배치를 적용하려면 [deliver 워크플로우](plugins/blue-harness/skills/deliver/SKILL.md), [route 스킬](plugins/blue-harness/skills/route/SKILL.md) 또는 `run`을 사용한다.
+
+## 검증
+
+`python3 -m unittest discover -s tests`는 임시 Git 프로젝트에서 실행기 선택, 실제 자식 프로세스로의 인자·입력 전달, 실패 전파, 에이전트 등록 시 충돌 보존을 검사한다. 워크플로우 8개의 분기·재개·검토 및 QA, 단계 관찰, Orca 워커 지침 생성도 검증한다. 테스트에서는 모델과 macOS 알림 발송기를 로컬 대역으로 대체한다. 매니페스트는 `claude plugin validate --strict .` 및 `claude plugin validate --strict plugins/blue-harness`로 검사한다.

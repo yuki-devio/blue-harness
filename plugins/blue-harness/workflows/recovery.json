@@ -1,0 +1,18 @@
+{
+  "name": "recovery",
+  "steps": [
+    {
+      "id": "inspect",
+      "agent": "preflight",
+      "skill": "impact-analysis",
+      "task": "요청에 명시된 기존 실행의 중단 단계, 저장된 결과, 현재 파일 상태를 대조한다. 재실행하면 중복될 변경을 식별한다."
+    },
+    {
+      "id": "resume-plan",
+      "agent": "planner",
+      "skill": "plan-generation",
+      "task": "기존 실행 ID와 재개할 단계, 확인할 근거를 반환한다. 기존 실행은 workflow resume으로 재개한다.",
+      "readonly": true
+    }
+  ]
+}

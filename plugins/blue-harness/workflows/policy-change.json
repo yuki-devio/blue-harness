@@ -1,0 +1,62 @@
+{
+  "name": "policy-change",
+  "steps": [
+    {
+      "id": "impact",
+      "agent": "specification",
+      "skill": "impact-analysis",
+      "task": "현재 규칙과 요청의 차이를 조사하고 사용자 결정이 필요하면 decision으로 반환한다. 기술 설계·계획 변경 필요 여부를 판단한다.",
+      "assess": [
+        "design",
+        "plan"
+      ],
+      "readonly": true
+    },
+    {
+      "id": "policy",
+      "agent": "policy",
+      "skill": "policy-change",
+      "task": "등록된 원본의 해당 항목에 요청 또는 기록된 결정을 반영한다."
+    },
+    {
+      "id": "design",
+      "agent": "architect",
+      "skill": "documentation-update",
+      "task": "승인된 변경을 프로젝트 관례에 맞는 기술 설계에 반영한다.",
+      "when": "design"
+    },
+    {
+      "id": "acceptance",
+      "agent": "specification",
+      "skill": "documentation-update",
+      "task": "관련 인수 조건·요구사항을 현재 명세와 대조해 영향받은 위치만 갱신한다."
+    },
+    {
+      "id": "plan",
+      "agent": "planner",
+      "skill": "plan-generation",
+      "task": "진행 중인 계획과 작업 단위에 승인된 차이를 반영한다.",
+      "when": "plan"
+    },
+    {
+      "id": "review",
+      "agent": "reviewer",
+      "skill": "code-review",
+      "task": "정책 원본과 변경된 문서를 독립 검토한다.",
+      "retry": "policy"
+    },
+    {
+      "id": "issue-draft",
+      "agent": "planner",
+      "skill": "issue-management",
+      "task": "후속 작업과 이슈 동기화 초안을 결과에 담는다. 게시하지 않는다.",
+      "readonly": true
+    },
+    {
+      "id": "issue-publish",
+      "action": "github-create",
+      "when": "publish_issue",
+      "task": "게시 대상 프로젝트의 양식과 라벨을 적용해 GitHub 이슈를 생성하고 번호와 URL을 반환한다."
+    }
+  ]
+}

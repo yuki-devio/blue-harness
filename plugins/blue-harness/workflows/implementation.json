@@ -1,0 +1,32 @@
+{
+  "name": "implementation",
+  "steps": [
+    {
+      "id": "preflight",
+      "agent": "preflight",
+      "skill": "impact-analysis",
+      "task": "구현 가능 여부를 확인한다. 이미 구현됐으면 already_implemented, 정책 미정이면 decision, 기술 설계·선행 작업 누락이면 blocked를 반환한다."
+    },
+    {
+      "id": "implement",
+      "agent": "developer",
+      "skill": "implement-step",
+      "task": "확정된 작업만 구현하고 프로젝트 검증 명령을 실행한다. 변경 파일과 실제 결과를 반환한다.",
+      "unless": "implemented"
+    },
+    {
+      "id": "review",
+      "agent": "reviewer",
+      "skill": "code-review",
+      "task": "현재 구현과 diff를 검토한다. 수정이 필요하면 rework를 반환한다.",
+      "retry": "implement"
+    },
+    {
+      "id": "qa",
+      "agent": "qa",
+      "skill": "qa-testing",
+      "task": "정상·오류·회귀 동작을 검증한다. 구현 결함은 rework, 환경·수동 검증 대기는 blocked로 반환한다.",
+      "retry": "implement"
+    }
+  ]
+}

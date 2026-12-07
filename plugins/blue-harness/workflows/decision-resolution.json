@@ -1,0 +1,19 @@
+{
+  "name": "decision-resolution",
+  "steps": [
+    {
+      "id": "options",
+      "agent": "specification",
+      "skill": "decision-request",
+      "task": "기존 판단과 선택지·영향을 정리해 사용자에게 전달할 결정 질문을 summary에 적는다.",
+      "readonly": true
+    },
+    {
+      "id": "decision",
+      "approval": "이 실행에 적용할 정책 결정을 기록하세요."
+    },
+    {
+      "include": "policy-change"
+    }
+  ]
+}

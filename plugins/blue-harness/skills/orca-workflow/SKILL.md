@@ -1,0 +1,16 @@
+---
+name: orca-workflow
+description: 사용자가 Orca 오케스트레이션으로 Blue Harness 정책 변경이나 개발을 요청할 때 Orca 세션에 워크플로우 단계를 배정한다. Orca 코디네이터 또는 배정받은 워커에서 사용한다.
+---
+
+이 요청의 조정자는 Orca다. 일반 터미널이나 호스트 종류로 조정자를 추정하지 않는다. 같은 요청에서 Blue Harness의 로컬 `workflow start/resume` 또는 `run`으로 워커를 추가 실행하지 않는다. 별개 작업의 일반 터미널 사용에는 영향을 주지 않는다.
+
+1. 이 컴퓨터에 설치된 Orca `orchestration` 스킬 및 CLI 버전에 맞는 가이드를 읽고 실제 runtime·Run·Task·Dispatch 상태를 확인한다. 현재 세션이 유효한 worker Dispatch라면 배정된 단계만 직접 수행하고 해당 Dispatch로 결과를 반환한다. 오케스트레이션 연결이 불가능하면 구체적인 오류를 보고한다.
+2. 코디네이터는 업무 흐름을 정하고 이 스킬 기준 `../../scripts/blue.py workflow show <이름>`으로 단계와 조건을 읽는다. 예를 들어 “Orca 오케스트레이션으로 환불 정책 수정해줘”는 policy-change다. `policy-target --topic <실제 키>`로 원본 프로젝트를 확인한다.
+3. Orca Run을 생성하거나 기존 Run에 바인딩한다. 실행할 각 단계에 `workflow brief <이름> --step <id> --host <현재 CLI>`를 사용한다. 정책 단계는 같은 `--topic`을 전달한다. 결과의 역할, 스킬 본문, common_instructions, project_rules, runtime, working_directory와 사용자 요청, 앞 단계의 실제 결과를 Orca Task spec에 전달한다. 별도 worktree에 있다면 `workflow --workspace <초기화한 폴더> brief ...`로 조회한다. 프로젝트의 정확한 기존 Orca worktree·폴더를 확인한다. 등록된 원본 경로를 소유 저장소 기준 상대 경로로 환산해 워커의 실제 worktree 안에서 같은 파일을 가리키는지 확인한다. 새 작업 트리는 사용자가 원하거나 실제 충돌로 분리가 필요할 때만 만든다.
+4. 설치된 가이드에 따라 `orchestration task-create`로 의존 작업을 기록하고 `orchestration worker-start`로 해당 task에 선택된 claude 또는 codex 세션을 배정한다. 이미 유효한 Dispatch가 있으면 먼저 상태를 확인한다. `task-list`와 `dispatch-show`에서 실제 배정을 확인하고 Orca의 완료·질문·에스컬레이션을 기다린다. 실제 Dispatch 생성과 완료를 확인할 때 각각 같은 워크스페이스에서 `workflow announce <흐름> --step <단계> --dispatch <실제 ID> --runtime <실제 CLI> --event started|completed`를 호출한다. 대기·실패는 waiting·failed를 쓴다. 이 명령은 터미널 및 설정된 macOS 알림만 발행한다. 조건부 설계·계획 단계는 영향 분석의 결과로 활성화한다.
+5. 워커는 현재 단계의 산출물, 검증 결과, 차단 원인을 Orca 계약에 따라 전달한다. 승인 대기는 Orca의 질문·결정 흐름을 사용하고 확인된 결정으로 같은 Run을 계속한다. 리뷰에서 수정 요청이 나오면 해당 단계로 되돌리고 다시 검토한다. 코디네이터는 종료 시 Run, 실제 수행 단계와 결과를 사용자에게 보고한다.
+
+GitHub 게시 요청은 단독이면 issue-create, 다른 흐름이면 issue-draft 다음의 issue-publish로 처리한다. 해당 두 단계가 정의에 없는 흐름은 마지막에 issue-create의 두 단계를 이어 붙이고 현재 흐름 이름으로 brief를 조회해 그 흐름의 프로젝트 규칙을 적용한다. 게시 의사는 사용자의 요청에서 확인한다. 초안만 요청하면 게시 단계를 생략한다. 코디네이터는 --project 또는 --topic과 필요한 --issue-project로 brief를 조회하고 issue_format을 초안 워커에게 전달한다. 워커는 fields와 검토 결과를 반환한다. action이 github-create인 단계는 코디네이터가 직접 실행한다. 초기화 워크스페이스에서 `workflow publish-issue --project <brief의 issue_project> --request-id <원래-Run-ID와-논리적-이슈-ID> --fields-file <fields만 담은 JSON 파일>`을 호출한다. 외부 worktree에서는 workflow 뒤에 --workspace <상위 폴더>를 지정한다. 재배정 때도 같은 요청 ID를 사용하고 명령이 반환한 번호·URL을 원래 Run에 기록한다.
+
+프로젝트 규칙이 있는 단계는 해당 brief의 project_rules를 그대로 Task에 전달한다. 워커는 지침과 템플릿을 적용하고 성공 응답의 report에 required_fields 근거를 담는다. 필수 항목이 있으면 코디네이터가 저장한 원래 brief와 워커 결과로 `workflow` 하위 명령 대신 `python3 "<blue.py>" rules check --brief <brief.json> --result <result.json>`을 실행한다. 누락이면 같은 워커에 보완을 요청하고, 통과하면 report를 다음 단계와 완료 보고에 인계한다.

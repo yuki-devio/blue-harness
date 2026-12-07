@@ -1,0 +1,18 @@
+{
+  "name": "issue-create",
+  "steps": [
+    {
+      "id": "issue-draft",
+      "agent": "planner",
+      "skill": "issue-management",
+      "task": "사용자가 요청한 새 GitHub 이슈에 필요한 초안을 작성한다.",
+      "readonly": true
+    },
+    {
+      "id": "issue-publish",
+      "action": "github-create",
+      "when": "publish_issue",
+      "task": "게시 대상 프로젝트의 양식과 라벨을 적용해 GitHub 이슈를 생성하고 번호와 URL을 반환한다."
+    }
+  ]
+}

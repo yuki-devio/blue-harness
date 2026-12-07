@@ -1,0 +1,6 @@
+{
+  "primary": "codex",
+  "agents": {
+    "reviewer": "codex"
+  }
+}

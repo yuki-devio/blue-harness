@@ -1,0 +1,24 @@
+---
+name: setup
+description: Blue Harness의 프로젝트별 기획·정책·설계·구현·리뷰·QA 지침과 산출물 양식, 주 실행기와 역할별 Claude Code·Codex 선택을 설정하거나 Codex 네이티브 에이전트를 프로젝트에 등록한다.
+---
+
+사용자가 지정한 Git 프로젝트 또는 초기화한 워크스페이스 루트의 `.blue-harness.json`을 읽고 요청한 키만 갱신한다. `primary`는 `start`가 여는 CLI이고, `agents`는 역할별 재정의다. 유효한 실행기는 `claude`와 `codex`, 역할 키는 설치된 `../../agents/*.md` 파일의 이름이다. 워크플로우의 구현 역할은 developer이며 기존 implementer 설정을 기본값으로 이어받는다. 지정하지 않은 역할은 현재 세션의 CLI를 따른다. 역할 재정의 해제는 해당 키를 제거한다.
+
+예를 들어 “Claude Code를 주로 쓰고 리뷰만 Codex로”라면 아래 구성을 사용한다.
+
+```json
+{"primary": "claude", "agents": {"reviewer": "codex"}}
+```
+
+이 스킬 기준 `../../scripts/blue.py`의 절대 경로로 대상 프로젝트에서 `python3 "<blue.py>" resolve reviewer --host claude`처럼 결과를 검증한다. Codex 자체의 에이전트 목록에 역할을 등록해 달라는 요청에는 같은 스크립트의 `register-codex`를 사용한다. 같은 이름의 기존 파일이 충돌하면 경로와 차이를 제시한다. Claude Code는 플러그인의 `agents/`를 직접 읽는다.
+
+프로젝트별 GitHub 이슈 제목·본문·라벨 양식 설정 요청은 [issue-management](../issue-management/SKILL.md)에 따라 이슈 담당 프로젝트의 `.blue-harness/issues.json`에 반영한다.
+
+## 프로젝트 업무 방식 변경
+
+“앞으로 리뷰에 재현 절차를 넣어 줘”, “이 팀의 설계·QA 양식을 등록해 줘” 같은 요청은 해당 프로젝트의 `.blue-harness/rules.json`에 저장한다. 정책은 원본 소유 프로젝트, 앱·백엔드는 해당 작업 프로젝트를 찾는다. 특정 요청에만 적용할 지시는 그 작업에 전달한다. 이슈 본문·라벨은 기존 issue-management 설정을 사용한다.
+
+1. 기존 규칙과 팀 문서를 읽고 적용 범위를 고른다. 프로젝트 전체는 common, 특정 업무 흐름은 workflows, 역할은 roles, 절차는 skills, 한 흐름의 한 단계는 steps와 `워크플로우/단계` 이름을 쓴다. 워크플로우 이름과 단계는 `workflow list/show`로 확인한다.
+2. 지침 본문은 instructions 배열로 쓰거나 instruction_files에 팀 규칙 파일의 프로젝트 상대 경로를 등록한다. reviewer는 기존 REVIEW.md를 자동으로 읽는다. 출력 양식은 template 문자열 또는 프로젝트 상대 경로 template_file, 완료 보고서에서 검사할 항목명은 required_fields 배열이다. 기존 배열에 조항을 추가하는 요청은 현재 값을 유지해 합친다. `python3 "<blue.py>" rules set --project <프로젝트> --scope roles --name reviewer --file <변경 JSON>`처럼 요청받은 키만 전달한다. common에는 --name을 생략한다. 값 null은 그 키를 삭제한다.
+3. 단일 역할은 `rules show --project <경로> --role <역할>`, 단계는 `workflow brief <흐름> --step <단계> --project <경로>`로 확인한다. 적용 대상, 변경 파일, 최종 지침·필수 항목을 알려 준다. 규칙 저장만 요청했으면 업무는 실행하지 않는다.

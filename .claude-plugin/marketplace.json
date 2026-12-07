@@ -1,0 +1,14 @@
+{
+  "name": "blue-tools",
+  "owner": {
+    "name": "Blue Harness"
+  },
+  "plugins": [
+    {
+      "name": "blue-harness",
+      "source": "./plugins/blue-harness",
+      "description": "Claude Code와 Codex에서 역할별로 실행하는 개발 하네스"
+    }
+  ],
+  "description": "Blue Harness 개발 하네스 배포"
+}

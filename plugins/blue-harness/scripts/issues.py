@@ -1,0 +1,158 @@
+"""Render project-owned issue formats and persist GitHub creation receipts."""
+import hashlib
+import json
+import re
+import subprocess
+from urllib.parse import quote
+
+import workspace
+
+FIELD = re.compile(r"\{\{([\w-]+)\}\}")
+REPO = re.compile(r"[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+")
+
+
+def issue_format(project):
+    directory = workspace.state_dir(project)
+    path = directory / "issues.json"
+    config = workspace.read_object(path) if path.exists() or path.is_symlink() else {}
+    if config.keys() - {"repository", "title", "body", "body_template", "labels", "instructions"}:
+        raise ValueError(f"{path}: repository, title, body, body_template, labels, instructions를 확인하세요.")
+    if "body_template" in config:
+        if "body" in config:
+            raise ValueError("body 또는 body_template 중 하나를 선택하세요.")
+        template = workspace.local_path(project, config.pop("body_template"))
+        config["body"] = template.read_text(encoding="utf-8")
+    fmt = {"title": "{{title}}", "body": "{{body}}", "labels": [], **config}
+    if (not isinstance(fmt["labels"], list)
+            or not all(isinstance(s, str) and s.strip() for s in [fmt["title"], fmt["body"], *fmt["labels"]])):
+        raise ValueError(f"{path}: 제목·본문·각 라벨은 비어 있지 않은 문자열이어야 합니다.")
+    rules = fmt.get("instructions", [])
+    if not isinstance(rules, list) or not all(isinstance(rule, str) and rule.strip() for rule in rules):
+        raise ValueError(f"{path}: instructions는 본문 작성 지침을 담은 문자열 배열이어야 합니다.")
+    if "repository" in fmt and not valid_repo(fmt["repository"]):
+        raise ValueError(f"{path}: repository는 GitHub의 OWNER/REPO 형식입니다.")
+    return fmt
+
+
+def valid_repo(repo):
+    return isinstance(repo, str) and REPO.fullmatch(repo) and repo.split("/")[1] not in (".", "..")
+
+
+def render(fmt, fields):
+    if not isinstance(fields, dict):
+        raise ValueError("프로젝트 이슈 양식에 사용할 fields 객체가 필요합니다.")
+
+    def fill(match):
+        key = match.group(1)
+        value = fields.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"이슈 양식에 필요한 값이 없습니다: {key}")
+        return value.strip()
+
+    title = FIELD.sub(fill, fmt["title"]).strip()
+    body = FIELD.sub(fill, fmt["body"]).strip()
+    extra = fields.get("extra_labels", [])
+    if not isinstance(extra, list) or not all(isinstance(s, str) and s.strip() for s in extra):
+        raise ValueError("extra_labels는 추가 라벨 이름의 배열이어야 합니다.")
+    labels = list(dict.fromkeys([FIELD.sub(fill, label).strip() for label in fmt["labels"]] +
+                                [s.strip() for s in extra]))
+    if len(title.splitlines()) != 1 or any(len(label.splitlines()) != 1 for label in labels):
+        raise ValueError("이슈 제목과 각 라벨은 한 줄로 작성하세요.")
+    return dict(title=title, body=body, labels=labels)
+
+
+def repository(project, fmt):
+    if "repository" in fmt:
+        return fmt["repository"]
+    origin = subprocess.run(["git", "remote", "get-url", "origin"], cwd=project, capture_output=True, text=True)
+    match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^\s]+)",
+                         origin.stdout.strip().rstrip("/"), re.I)
+    if match:
+        repo = re.sub(r"\.git$", "", match[1])
+        if valid_repo(repo):
+            return repo
+    raise ValueError(f"{project}/.blue-harness/issues.json에 repository를 지정하세요.")
+
+
+class GitHubError(ValueError):
+    pass
+
+
+def api(project, endpoint, *options, payload=None):
+    try:
+        result = subprocess.run(["gh", "api", "--hostname", "github.com", endpoint, *options],
+                                cwd=project, input=json.dumps(payload, ensure_ascii=False) if payload else None,
+                                capture_output=True, text=True, timeout=90)
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError("GitHub API 응답 시간이 초과됐습니다. 같은 실행 ID로 재개하세요.") from exc
+    if result.returncode:
+        raise GitHubError(result.stderr.strip() or "GitHub API 호출 실패")
+    return result.stdout
+
+
+def receipt(repo, issue, labels):
+    number = issue.get("number")
+    url = issue.get("html_url")
+    if (type(number) is not int or number <= 0 or not isinstance(url, str)
+            or url.lower() != f"https://github.com/{repo}/issues/{number}".lower()):
+        raise ValueError("GitHub 응답에서 대상 저장소의 이슈 번호와 URL을 확인하지 못했습니다.")
+    actual = {label["name"].casefold() for label in issue.get("labels", [])}
+    missing = [label for label in labels if label.casefold() not in actual]
+    if missing:
+        raise ValueError(f"#{number} {url} 생성됨. 누락된 라벨을 적용한 뒤 재개하세요: {', '.join(missing)}")
+    return dict(repository=repo, number=number, url=url)
+
+
+def publish(db, project, key, fields, retry_unconfirmed=False):
+    """Caller holds the request lock. A lost POST response must be reconciled first."""
+    db.execute("""CREATE TABLE IF NOT EXISTS issue_posts (
+        id TEXT PRIMARY KEY, project TEXT NOT NULL, repo TEXT NOT NULL, draft TEXT NOT NULL, receipt TEXT)""")
+    previous = db.execute("SELECT project, repo, draft, receipt FROM issue_posts WHERE id=?", (key,)).fetchone()
+    marker = "<!-- blue-harness:" + hashlib.sha256(key.encode()).hexdigest() + " -->"
+    if previous:
+        saved_project, repo, saved_draft, saved_receipt = previous
+        if saved_project != str(project):
+            raise ValueError("이 요청 ID는 다른 프로젝트에 이미 연결되어 있습니다.")
+        if saved_receipt:
+            return json.loads(saved_receipt)
+        draft = json.loads(saved_draft)
+    else:
+        fmt = issue_format(project)
+        repo = repository(project, fmt)
+        draft = render(fmt, fields)
+        draft["body"] += "\n\n" + marker
+    endpoint = f"repos/{repo}/issues"
+    found = []
+    if previous:
+        query = ('.[] | select((.pull_request == null) and ((.body // "") | contains('
+                 + json.dumps(marker) + '))) | {number,html_url,labels} | @json')
+        found = api(project, endpoint + "?state=all&per_page=100", "--paginate", "--jq", query).splitlines()
+        if len(found) > 1:
+            raise ValueError("동일 실행 표시가 있는 이슈가 여러 개입니다. 저장소에서 확인하세요.")
+        if not found and not retry_unconfirmed:
+            raise ValueError("이전 게시 결과가 불명확합니다. 대상 저장소에서 미생성을 확인한 뒤 --retry-unconfirmed로 재개하세요.")
+    if found:
+        issue = json.loads(found[0])
+    else:
+        canonical = api(project, f"repos/{repo}", "--jq", ".full_name").strip()
+        if canonical.casefold() != repo.casefold():
+            raise ValueError(f"GitHub 대상이 다릅니다: {repo} → {canonical}. 프로젝트 설정을 확인하세요.")
+        for label in draft["labels"]:
+            api(project, f"repos/{repo}/labels/{quote(label, safe='')}")
+        with db:
+            db.execute("INSERT OR IGNORE INTO issue_posts(id,project,repo,draft) VALUES(?,?,?,?)",
+                       (key, str(project), repo, json.dumps(draft, ensure_ascii=False)))
+        try:
+            data = api(project, endpoint, "--method", "POST", "--input", "-", payload=draft)
+        except GitHubError as exc:
+            if re.search(r"\(HTTP (?:400|401|403|404|410|422|429)\)", str(exc)):
+                with db:
+                    db.execute("DELETE FROM issue_posts WHERE id=?", (key,))
+            raise
+        issue = json.loads(data)
+    if not isinstance(issue, dict):
+        raise ValueError("GitHub 이슈 생성 응답을 확인하세요.")
+    result = receipt(repo, issue, draft["labels"])
+    with db:
+        db.execute("UPDATE issue_posts SET receipt=? WHERE id=?", (json.dumps(result), key))
+    return result

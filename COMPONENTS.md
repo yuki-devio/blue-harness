@@ -1,0 +1,127 @@
+# Blue Harness 구성요소 안내
+
+정책 변경을 예로 들면, **워크플로우**가 영향 분석과 원본 편집의 순서를 정하고, **에이전트**가 각 단계의 판단을 맡으며, **스킬**이 그 일을 수행하는 절차를 제공한다. **훅**은 세션이 시작될 때 공통 규칙을 읽고, **스크립트**는 프로젝트 탐색·실행·기록을 처리한다.
+
+작업 하나를 처음부터 따라가려면 브라우저에서 [상황별 작업 흐름도](WORKFLOWS.html)를 연다.
+
+## 에이전트 · 누구에게 언제 맡기는가
+
+한 역할만 쓰려면 “Blue Harness 리뷰 에이전트(reviewer)로 이 변경분을 리뷰해 줘”처럼 요청한다. 같은 CLI에서는 현재 세션이 그 역할을 수행할 수 있다. 별도 세션의 검토가 필요하면 “독립된 리뷰 에이전트에 맡겨 줘”라고 요청한다.
+
+| 에이전트 | 하는 일 | 직접 요청하는 예 | 워크플로우에서 실행되는 때 |
+| --- | --- | --- | --- |
+| [router · 업무 분류 에이전트](plugins/blue-harness/agents/router.md) | 시작할 흐름을 고른다. | “이 요청이 버그 수정인지 정책 변경인지 분류해 줘.” | 흐름을 자동 선택하는 `workflow start auto`의 첫 단계 |
+| [specification · 기획·명세 에이전트](plugins/blue-harness/agents/specification.md) | 사용자 동작·예외·인수 조건을 정의한다. | “환불 기한을 바꾸면 어떤 요구사항과 인수 조건이 달라져?” | 신규 기능의 영향 분석·요구사항 작성, 정책 변경의 영향 분석·인수 조건 갱신, 사용자 결정 전 선택지 정리 |
+| [policy · 정책 원본 편집 에이전트](plugins/blue-harness/agents/policy.md) | 승인된 규칙을 소유 프로젝트의 원본에 반영한다. | “확정한 환불 기한을 REFUND-01 원본에 반영해 줘.” | 정책 변경 흐름에서 영향 분석을 마치고 원본을 편집할 때 |
+| [architect · 기술 설계 에이전트](plugins/blue-harness/agents/architect.md) | API·데이터·플랫폼 계약과 호환성을 설계한다. | “기존 앱도 호환되도록 주문 API 변경안을 설계해 줘.” | 기술 변경의 영향 분석·설계 단계, 또는 기능·정책 변경의 영향 분석에서 설계 수정이 필요하다고 판정했을 때 |
+| [planner · 작업 계획 에이전트](plugins/blue-harness/agents/planner.md) | 남은 작업을 팀의 Plan·Step이나 이슈 체크리스트로 나눈다. | “승인된 설계에서 남은 작업만 이슈 단위로 나눠 줘.” | 신규 기능 계획 작성, 필요한 정책 변경 계획 갱신, 기능·정책·기술 변경 리뷰 후 이슈 초안 작성, 복구 점검 후 재개 계획 작성 |
+| [preflight · 구현 전 점검 에이전트](plugins/blue-harness/agents/preflight.md) | 현재 동작과 선행 조건을 확인해 착수 가능 여부를 판정한다. | “이미 구현된 범위와 착수 전에 막힌 부분을 확인해 줘.” | 구현 착수 전, 버그 수정의 재현 단계, 중단된 작업의 복구 점검 단계 |
+| [developer · 개발 에이전트](plugins/blue-harness/agents/developer.md) | 승인된 작업을 구현·검사하고 리뷰에 넘긴다. | “승인된 주문 취소 Step을 구현하고 검사해 줘.” | 구현 전 점검에서 남은 작업이 있을 때, 또는 리뷰·QA가 수정을 요청해 구현 단계로 돌아올 때 |
+| [implementer · 단일 작업 구현 에이전트](plugins/blue-harness/agents/implementer.md) | 단일 요청의 선행 점검·수정·검증을 맡는다. | “implementer로 이 입력 오류 하나만 수정하고 테스트해 줘.” | 역할을 지정한 단일 호출에서 실행된다. 기본 구현 워크플로우의 구현 담당은 developer다. |
+| [reviewer · 리뷰 에이전트](plugins/blue-harness/agents/reviewer.md) | 변경을 독립 검토해 결함·재현 조건·재작업 여부를 보고한다. | “현재 변경분을 리뷰하고 회귀 위험을 짚어 줘.” | 구현 흐름에서 QA 직전에 코드를 검토할 때, 또는 신규 기능·정책·기술 변경에서 이슈 초안을 쓰기 전에 문서를 검토할 때 |
+| [qa · 품질 검증 에이전트](plugins/blue-harness/agents/qa.md) | 실제 이용 경로를 검사해 통과 증거나 실패 재현 절차를 남긴다. | “Flutter 앱에서 마지막 허용일과 그다음 날의 환불 동작을 검증해 줘.” | 구현 흐름에서 리뷰를 통과한 뒤 인수 조건을 검증할 때 |
+
+`bug-fix`는 결함 재현 후 `implementation`을 이어서 실행하므로 코드 리뷰와 QA도 거친다. `decision-resolution`은 사용자 승인 후 `policy-change`를 이어서 실행하므로 정책 원본 편집과 문서 리뷰도 거친다.
+
+## 리뷰 판정과 역할별 인계 형식
+
+리뷰는 **결론·최고 심각도 → 관점별 판정 → 지적별 근거·조치 → 미검증 범위** 순서로 읽는다. 기본 점수는 개별 결함의 영향으로 정한다. **4 Critical**은 데이터 유실·권한 경계 위반·핵심 서비스 중단, **3 High**는 주요 사용 경로 실패나 호환성 회귀, **2 Medium**은 특정 조건의 오동작이나 근거가 있는 중복 비용, **1 Low**는 제한된 개선점이다. **0**은 확인한 범위에서 지적이 없다는 뜻이다. 필수 검사를 실행하지 못한 경우에는 그 조건과 재개 방법을 남긴다.
+
+가령 “알림 설정 저장”에서 기존 설정과 같은 값을 새 테이블에도 쓰도록 했다고 가정하자. 아래는 **가상의 리뷰 한 건**이다.
+
+| ID·점수 | 위치와 규칙 | 재현 조건과 영향 | 판정 근거 | 조치와 재검증 |
+| --- | --- | --- | --- | --- |
+| F1 · 3 High | 앱 설정 읽기와 서버의 설정 갱신 경로 | 사용자가 알림을 껐지만 앱을 다시 열면 켜짐 | 기존 설정만 갱신됐고 앱은 새 테이블의 이전 값을 읽음 | 소유 원본을 하나로 정하고, 끄기 → 재실행 후 값과 발송 여부를 검사 |
+
+새 테이블의 이름이 비슷해도 주문 시점 스냅샷처럼 수명과 보존 조건이 다르면 그 차이를 비교해 신규 설계를 인정할 수 있다. 요청 밖의 리팩터링이나 기존 API와 역할이 겹치는 헬퍼도 어느 인수 조건에 필요한지 확인한다. 코드가 없는 정책 리뷰에서는 같은 역할을 하는 원본 조항과 인수 조건을 대조한다.
+
+| 역할 | 기본 결과에서 확인할 것 |
+| --- | --- |
+| router | 의도, 선택한 흐름·소유자, 분류 근거, 다음 단계 |
+| specification | 조건별 현재·요청 동작, 인수 사례, 미정 결정 |
+| policy | 원본 항목, 변경 전후 규칙, 적용 시점·예외·소비자 |
+| architect | 기존 계약·스키마 후보, 재사용·변경·신규 사유, 호환성 검사 |
+| planner | 미충족 조건, 기존 작업과의 중복, 의존성, 완료 증거 |
+| preflight | 기대·관찰 결과, 착수·생략·차단의 근거 |
+| developer | 변경과 인수 조건의 연결, 재사용 판단, 검사 및 리뷰 지적별 조치 |
+| implementer | 기존 동작, 필요한 최소 수정, 재현 입력과 검증 결과 |
+| reviewer | 의도·설계·작업 범위·검증 판정, 심각도순 지적과 위치, 재현 근거 |
+| qa | 입력·환경·기대값·관찰값·증거, 실패 재현과 미검증 경로 |
+
+참고한 `jha0313/skills_repo`의 `pr-review-lite`는 저장소별 규칙 ID와 실제 확인 방법을 연결하고, 변경 자체의 위험을 코드로 계산한 뒤 의도·아키텍처·테스트를 따로 평가한다. Blue Harness에는 프로젝트의 기존 `REVIEW.md`를 읽어 근거를 인용하는 방식과 관점별 평가표를 적용했다. 위 0~4는 Blue Harness의 결함 심각도 기준이다. [원본 리뷰 절차](https://github.com/jha0313/skills_repo/blob/7047d5e693b910b53489a55fb1dd361d21098c01/pr-review-lite/SKILL.md) · [원본 점수 계산](https://github.com/jha0313/skills_repo/blob/7047d5e693b910b53489a55fb1dd361d21098c01/pr-review-lite/kit/review.py)
+
+`codex-review`에서 가져온 판단 방식은 다른 모델이 제기한 지적도 직접 확인하고 반영·반증·미확인 이유를 남기는 것이다. Blue Harness는 지적 ID와 근거를 다음 구현·재검토 단계로 전달한다. `workflow-orchestrator`의 검증 방식을 참고해 QA에는 자동 검사 결과와 실제 이용 경로에서 관찰한 결과를 구분하도록 했다. [원본 교차 리뷰 절차](https://github.com/jha0313/skills_repo/blob/7047d5e693b910b53489a55fb1dd361d21098c01/codex-review/SKILL.md) · [원본 작업 검증 절차](https://github.com/jha0313/skills_repo/blob/7047d5e693b910b53489a55fb1dd361d21098c01/workflow-orchestrator/SKILL.md)
+
+## 스킬 · 어떤 절차를 사용하는가
+
+| 호출·설정 스킬 | 사용하는 때 |
+| --- | --- |
+| [init · 워크스페이스 초기화](plugins/blue-harness/skills/init/SKILL.md) | 처음 접한 워크스페이스에서 프로젝트별 역할·문서 관례·정책 원본을 조사하거나 갱신한다. |
+| [setup · 실행기 설정](plugins/blue-harness/skills/setup/SKILL.md) | 프로젝트 업무 지침·양식과 역할별 Claude Code·Codex 선택을 설정하고 요청 시 Codex 네이티브 역할을 등록한다. |
+| [deliver · 전체 작업 진행](plugins/blue-harness/skills/deliver/SKILL.md) | 자연어 요청 하나를 계획부터 검증까지 여러 단계로 처리할 워크플로우에 연결한다. |
+| [route · 단일 역할 배정](plugins/blue-harness/skills/route/SKILL.md) | 특정 역할 하나를 요청했을 때 그 역할을 어느 CLI에서 수행할지 결정한다. |
+| [policy · 정책 변경 요청](plugins/blue-harness/skills/policy/SKILL.md) | “환불 정책을 바꿔줘” 같은 요청에서 등록된 주제와 원본을 찾아 정책 변경 흐름을 시작한다. |
+| [orca-workflow · Orca 작업 배정](plugins/blue-harness/skills/orca-workflow/SKILL.md) | Orca로 작업을 지시했을 때 단계별 지침과 실행기를 Orca의 실제 작업·워커 배정에 연결한다. |
+
+| 단계별 스킬 | 작업 방법 |
+| --- | --- |
+| [impact-analysis · 영향 분석](plugins/blue-harness/skills/impact-analysis/SKILL.md) | 변경된 규칙을 참조하는 문서·코드·진행 중인 작업을 추적해 영향 범위를 정리한다. |
+| [decision-request · 사용자 결정 요청](plugins/blue-harness/skills/decision-request/SKILL.md) | 미정인 규칙을 사용자가 답할 수 있는 선택지, 선택별 영향, 작업 재개 조건으로 정리한다. |
+| [policy-change · 정책 편집](plugins/blue-harness/skills/policy-change/SKILL.md) | 정책 편집 단계에서 확정한 변경을 원본 항목에 적용하고 달라진 조건을 기록한다. |
+| [documentation-update · 관련 문서 갱신](plugins/blue-harness/skills/documentation-update/SKILL.md) | 원본의 변경으로 요구사항·설계·인수 조건 사이에 생긴 불일치를 팀의 문서 형식에 맞춰 고친다. |
+| [plan-generation · 작업 계획 작성](plugins/blue-harness/skills/plan-generation/SKILL.md) | 현재 구현과 명세의 차이를 팀이 사용하는 계획·Step·이슈 단위로 분해한다. |
+| [issue-management · 이슈 작성·등록](plugins/blue-harness/skills/issue-management/SKILL.md) | 프로젝트 양식에 맞춰 초안을 작성하고, 게시 요청을 이슈 생성 단계에 연결한다. |
+| [implement-step · 작업 단위 구현](plugins/blue-harness/skills/implement-step/SKILL.md) | 승인된 작업 단위를 지정된 디렉터리에서 구현하고 변경 파일과 검사 결과를 인계한다. |
+| [code-review · 변경분 리뷰](plugins/blue-harness/skills/code-review/SKILL.md) | 코드·문서 변경을 원본과 대조해 수정이 필요한 지적과 단순 검증 공백을 구분한다. |
+| [qa-testing · 인수 조건 검증](plugins/blue-harness/skills/qa-testing/SKILL.md) | 앱·서비스·패키지 등 프로젝트 유형에 맞는 검사를 실행하고 관찰 결과와 미검증 범위를 기록한다. |
+
+## 워크플로우 · 어떤 순서로 진행하는가
+
+| 워크플로우 | 실행 흐름 |
+| --- | --- |
+| [issue-create · GitHub 이슈 등록](plugins/blue-harness/workflows/issue-create.json) | “이슈 만들어 줘”라고 하면 planner가 초안을 작성하고 issue-publish가 실제 번호와 URL을 반환한다. |
+| [feature-request · 신규 기능 기획](plugins/blue-harness/workflows/feature-request.json) | 새 기능의 영향·요구사항을 확인하고 필요한 설계와 계획을 작성한 뒤 문서 리뷰와 이슈 초안으로 이어간다. |
+| [policy-change · 정책 변경](plugins/blue-harness/workflows/policy-change.json) | 영향 분석 → 정책 원본 수정 → 필요한 설계·계획 및 인수 조건 반영 → 리뷰 → 후속 이슈 초안 순으로 진행한다. |
+| [technical-change · 기술 설계 변경](plugins/blue-harness/workflows/technical-change.json) | 기술 변경의 호환성과 영향을 조사한 뒤 설계 반영, 리뷰, 후속 작업 정리를 진행한다. |
+| [implementation · 구현](plugins/blue-harness/workflows/implementation.json) | 구현 전 점검 → 구현·검사 → 독립 리뷰 → QA 순으로 진행하고 재작업 요청을 구현 단계에 돌려보낸다. |
+| [bug-fix · 버그 수정](plugins/blue-harness/workflows/bug-fix.json) | 결함의 재현 조건과 기대 동작을 확인한 뒤 구현 워크플로우를 실행한다. |
+| [decision-resolution · 사용자 결정 반영](plugins/blue-harness/workflows/decision-resolution.json) | 선택지를 정리해 사용자 결정을 기다리고, 승인된 답을 같은 실행의 정책 변경 단계에 넘긴다. |
+| [recovery · 중단 작업 복구](plugins/blue-harness/workflows/recovery.json) | 중단된 실행의 기록과 작업 트리를 대조해 어느 단계부터 재개할지 정리한다. |
+
+## 훅·스크립트·지침
+
+| 구성요소 | 역할 |
+| --- | --- |
+| [SessionStart 훅](plugins/blue-harness/hooks/hooks.json) | 새 세션이 시작될 때 플러그인의 공통 개발 규칙을 세션에 전달한다. |
+| [blue.py](plugins/blue-harness/scripts/blue.py) | CLI 진입점으로 초기화·실행기 선택·단일 역할 실행·Codex 역할 등록·워크플로우 명령을 받는다. |
+| [workspace.py](plugins/blue-harness/scripts/workspace.py) | 폴더를 분석해 프로젝트 목록을 만들고 정책 키를 소유 프로젝트·원본 파일·항목 위치로 변환한다. |
+| [rules.py](plugins/blue-harness/scripts/rules.py) | 프로젝트 지침과 양식을 저장·조회하고 단계에 맞게 조합해 완료 보고서의 필수 항목을 검사한다. |
+| [issues.py](plugins/blue-harness/scripts/issues.py) | 프로젝트 양식 적용, GitHub 게시, 재시도 시 기존 번호·URL 복구를 담당한다. |
+| [workflow.py](plugins/blue-harness/scripts/workflow.py) | 로컬 단계를 실행·기록·재개하고, Orca가 사용할 단계 지침과 진행 알림을 제공한다. |
+| [플러그인 AGENTS.md](plugins/blue-harness/AGENTS.md) | 설치된 하네스가 여러 프로젝트에서 따를 소유권·문서 편집·승인·검증 규칙을 정의한다. |
+| [저장소 AGENTS.md](AGENTS.md) | Blue Harness 자체를 수정할 때 사용할 원본 위치와 검증 명령을 지정한다. |
+| [저장소 CLAUDE.md](CLAUDE.md) | Claude Code가 이 저장소를 열 때 저장소 지침과 플러그인 공통 지침을 함께 읽게 한다. |
+
+## 설치 파일과 검증
+
+| 구성요소 | 역할 |
+| --- | --- |
+| [Codex 마켓플레이스](.agents/plugins/marketplace.json) | Codex에 패키지 이름과 설치할 플러그인 폴더를 알려준다. |
+| [Claude Code 마켓플레이스](.claude-plugin/marketplace.json) | Claude Code에 같은 플러그인 폴더를 설치 대상으로 등록한다. |
+| [Codex 플러그인 매니페스트](plugins/blue-harness/.codex-plugin/plugin.json) | Codex에 표시할 이름·버전·설명과 스킬 디렉터리를 선언한다. |
+| [Claude Code 플러그인 매니페스트](plugins/blue-harness/.claude-plugin/plugin.json) | Claude Code가 설치할 패키지의 이름·버전·작성자를 선언한다. |
+| [하네스 테스트](tests/test_harness.py) | 프로젝트 탐색, 정책 원본 선택, 실행기 전달, 역할 등록 및 훅 동작을 검사한다. |
+| [워크플로우 테스트](tests/test_workflows.py) | 단계 분기, 승인·재개, 재작업, QA 증거, Orca용 작업 지침과 알림을 검사한다. |
+
+## 사용하는 프로젝트에 생기는 파일
+
+| 경로 | 역할 |
+| --- | --- |
+| `.blue-harness/rules.json` | 프로젝트 공통·워크플로우·역할·스킬·단계별 작업 지침과 템플릿, 필수 결과 항목을 저장한다. |
+| `.blue-harness/issues.json` | 이슈를 받을 프로젝트의 GitHub 저장소, 제목·본문 템플릿, 라벨 양식, 초안 작성 지침을 저장한다. |
+| `.blue-harness.json` | 이 프로젝트의 기본 실행기와 에이전트별 실행기 선택을 저장한다. |
+| `.blue-harness/workspace.json` | `init`이 찾은 프로젝트의 경로·설명·역할·기술과 추가로 조사할 후보를 담는다. |
+| `.blue-harness/ownership.json` | 확인한 정책 원본·소유 프로젝트·관련 문서와 팀 고유의 문서 관례를 보관한다. |
+| `.blue-harness/runtime/workflows.sqlite3` | 로컬 워크플로우의 실행 상태·단계별 결과·사용자 결정·이벤트와 알림 설정을 저장한다. |
+| `.blue-harness/runtime/worktrees/<실행ID>/` | `--worktree`로 실행한 작업의 독립 Git 작업 트리가 놓인다. |
+| `.codex/agents/blue_*.toml` | `register-codex`로 프로젝트에 직접 등록한 Codex 네이티브 에이전트 정의를 담는다. |

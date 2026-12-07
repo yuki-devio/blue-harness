@@ -1,0 +1,546 @@
+"""Local, resumable Blue Harness workflows for macOS, Linux and WSL."""
+import argparse
+from contextlib import contextmanager, ExitStack
+from datetime import datetime, timezone
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import time
+from uuid import uuid4
+
+import issues
+import rules
+import workspace
+
+PLUGIN = Path(__file__).resolve().parents[1]
+DEFINITIONS = PLUGIN / "workflows"
+NAMES = sorted(p.stem for p in DEFINITIONS.glob("*.json"))
+STATES = {"ok", "decision", "blocked", "rework", "already_implemented"}
+
+
+def steps(name, parents=()):
+    if name not in NAMES or name in parents:
+        raise ValueError(f"유효하지 않은 워크플로우 참조: {name}")
+    definition = json.loads((DEFINITIONS / (name + ".json")).read_text(encoding="utf-8"))
+    result = []
+    for step in definition["steps"]:
+        if "include" in step:
+            result.extend(steps(step["include"], (*parents, name)))
+        else:
+            result.append(step)
+    return result
+
+
+def arguments(commands):
+    parser = commands.add_parser("workflow", help="로컬 업무 흐름 실행·관찰·재개")
+    parser.add_argument("--workspace", help="현재 worktree 바깥에서 초기화한 워크스페이스 경로")
+    actions = parser.add_subparsers(dest="operation", required=True)
+    actions.add_parser("list")
+    show = actions.add_parser("show")
+    show.add_argument("name", choices=NAMES)
+    brief = actions.add_parser("brief", help="다른 조정자가 사용할 단계 지침 출력")
+    brief.add_argument("name", choices=["auto", *NAMES])
+    brief.add_argument("--step", required=True)
+    brief.add_argument("--topic")
+    brief.add_argument("--host", choices=["claude", "codex"])
+    brief.add_argument("--project", help="워크스페이스 상대 경로")
+    brief.add_argument("--issue-project", help="이슈 형식을 소유하는 프로젝트의 상대 경로")
+    post = actions.add_parser("publish-issue", help="Orca 등 외부 조정자가 요청한 GitHub 이슈 한 건 게시")
+    post.add_argument("--request-id", required=True, help="재시도에도 동일한 Orca Run과 작업 식별자")
+    post.add_argument("--project", required=True, help="이슈 대상 프로젝트 상대 경로")
+    post.add_argument("--fields-file", required=True, help="양식에 대입할 JSON 객체 파일, 표준 입력은 -")
+    post.add_argument("--retry-unconfirmed", action="store_true", help="이전 요청이 미생성임을 확인한 뒤 재시도")
+    announce = actions.add_parser("announce", help="Orca가 확인한 실제 Dispatch의 단계 전환 알림")
+    announce.add_argument("name", choices=NAMES)
+    announce.add_argument("--step", required=True)
+    announce.add_argument("--dispatch", required=True)
+    announce.add_argument("--runtime", required=True, choices=["claude", "codex"])
+    announce.add_argument("--event", required=True, choices=["started", "waiting", "completed", "failed"])
+    start = actions.add_parser("start")
+    start.add_argument("name", choices=["auto", *NAMES])
+    start.add_argument("--host", choices=["claude", "codex"])
+    start.add_argument("--task", required=True)
+    start.add_argument("--topic", help="정책 원본 키")
+    start.add_argument("--project", help="작업 프로젝트의 워크스페이스 상대 경로")
+    start.add_argument("--worktree", action="store_true", help="대상 저장소 HEAD에서 별도 브랜치와 작업 트리 생성")
+    start.add_argument("--publish-issue", action="store_true", help="이슈 초안 다음에 GitHub 게시 실행")
+    start.add_argument("--issue-project", help="이슈 대상 프로젝트의 워크스페이스 상대 경로")
+    for op in ("status", "watch"):
+        sub = actions.add_parser(op)
+        sub.add_argument("id", nargs="?")
+    resume = actions.add_parser("resume")
+    resume.add_argument("id")
+    resume.add_argument("--answer", required=True, help="결정 내용 또는 실패·중단 뒤 확인한 재시도 근거")
+    resume.add_argument("--approve", action="store_true", help="사용자가 확정한 결정을 해당 실행에 적용")
+    resume.add_argument("--topic", help="재개할 정책 원본 키")
+    resume.add_argument("--retry-unconfirmed", action="store_true", help="이전 게시가 미생성임을 확인한 뒤 재시도")
+    cancel = actions.add_parser("cancel", help="대기·중단한 실행 종료")
+    cancel.add_argument("id")
+    cancel.add_argument("--reason", required=True)
+    actions.add_parser("notify").add_argument("setting", choices=["on", "off", "status"])
+
+
+def emit(value):
+    print(json.dumps(value, ensure_ascii=False, indent=2), flush=True)
+
+
+def database(root):
+    directory = workspace.state_dir(root) / "runtime"
+    if directory.is_symlink():
+        raise ValueError(f"실행 기록 경로를 확인하세요: {directory}")
+    directory.mkdir(parents=True, exist_ok=True)
+    dbpath = directory / "workflows.sqlite3"
+    if dbpath.is_symlink():
+        raise ValueError(f"실행 기록 파일이 심볼릭 링크입니다: {dbpath}")
+    db = sqlite3.connect(str(dbpath), timeout=10)
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, run TEXT, message TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY, value TEXT);
+    """)
+    return db
+
+
+def load(db, run_id):
+    row = db.execute("SELECT data FROM runs WHERE id=?", (run_id,)).fetchone()
+    if row is None:
+        raise ValueError(f"실행 ID를 찾을 수 없습니다: {run_id}")
+    return json.loads(row[0])
+
+
+def notifications(db):
+    row = db.execute("SELECT value FROM preferences WHERE key='notify'").fetchone()
+    return row is not None and row[0] == "on"
+
+
+def desktop_notice(message):
+    script = ('on run argv\n'
+              'display notification (item 1 of argv) with title "Blue Harness"\nend run')
+    try:
+        subprocess.run(["osascript", "-e", script, message], capture_output=True, timeout=4, check=True)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"macOS 알림 전송 실패: {error}", file=sys.stderr)
+
+
+def record(db, run, message):
+    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    line = f"[{stamp}] {run['id']} {run['workflow']} | {message}"
+    with db:
+        db.execute("INSERT OR REPLACE INTO runs(id,data) VALUES(?,?)",
+                   (run["id"], json.dumps(run, ensure_ascii=False)))
+        db.execute("INSERT INTO events(run,message) VALUES(?,?)", (run["id"], line))
+    print(line, file=sys.stderr, flush=True)
+    if sys.platform == "darwin" and notifications(db):
+        desktop_notice(message)
+
+
+@contextmanager
+def lock(root, key):
+    name = hashlib.sha256(key.encode()).hexdigest() + ".lock"
+    path = workspace.state_dir(root) / "runtime" / name
+    with path.open("a") as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("이미 해당 실행 또는 프로젝트에서 워크플로우를 실행 중입니다.")
+        yield
+
+
+def observed(db, root, run_id):
+    run = load(db, run_id)
+    if run["state"] in {"ready", "running"}:
+        try:
+            with lock(root, "run:" + run_id):
+                run = load(db, run_id)
+                if run["state"] in {"ready", "running"}:
+                    run.update(state="interrupted", reason="조정자가 종료됐습니다. 작업 트리와 남은 프로세스를 확인한 뒤 재개하세요.")
+        except ValueError:
+            pass  # The coordinator still holds this run.
+    return run
+
+
+def check_local_worker():
+    if os.environ.get("BLUE_HARNESS_CHILD") == "1":
+        raise ValueError("위임받은 단계는 직접 수행하세요. 하위 실행기를 중복 시작할 수 없습니다.")
+
+
+def provider(root, owner, role, host, is_policy, settings):
+    cfg = owner if (owner / ".blue-harness.json").exists() else root
+    if is_policy and (root / ".blue-harness.json").exists():
+        cfg = root
+    primary, agents = settings(cfg)
+    return agents.get(role) or (agents.get("implementer") if role == "developer" else None) or host or primary
+
+
+def summary(run):
+    result = {k: run.get(k) for k in ("id", "workflow", "state", "current", "directory", "reason")}
+    if run.get("issue"):
+        result["issue"] = run["issue"]
+    return result
+
+
+def watch(db, root, run_id):
+    if run_id is None:
+        row = db.execute("SELECT run FROM events ORDER BY seq DESC LIMIT 1").fetchone()
+        if row is None:
+            raise ValueError("관찰할 실행이 없습니다.")
+        run_id = row[0]
+    load(db, run_id)
+    cursor = 0
+    while True:
+        # Read state before events so a terminal transition cannot hide its final event.
+        state = observed(db, root, run_id)["state"]
+        for cursor, message in db.execute("SELECT seq,message FROM events WHERE run=? AND seq>? ORDER BY seq",
+                                          (run_id, cursor)):
+            print(message, flush=True)
+        if state in {"completed", "waiting", "failed", "cancelled", "interrupted"}:
+            if state == "interrupted":
+                print("조정자 종료 감지. workflow status로 재개 조건을 확인하세요.", flush=True)
+            return
+        time.sleep(0.5)
+
+
+def read_result(text):
+    value = text.strip()
+    if value.startswith("```") and value.endswith("```"):
+        value = value.partition("\n")[2][:-3].strip()
+    result = json.loads(value)
+    if (not isinstance(result, dict) or not isinstance(result.get("status"), str) or result["status"] not in STATES
+            or not isinstance(result.get("summary"), str) or not result["summary"].strip()):
+        raise ValueError("단계 결과에는 지원하는 status 및 비어 있지 않은 summary가 필요합니다.")
+    return result
+
+
+def destination(root, run):
+    if run["workflow"] in ("policy-change", "decision-resolution"):
+        if not run["topic"]:
+            raise ValueError("정책 작업은 init으로 확인한 키를 --topic에 지정하세요.")
+        entry = workspace.target(root, run["topic"])
+        return Path(entry["project"]), entry
+    return workspace.local_path(root, run["project"], directory=True), {}
+
+
+def checkout(root, run, owner):
+    if not run["isolate"]:
+        return owner
+    path = workspace.state_dir(root) / "runtime" / "worktrees" / run["id"]
+    branch = "blue/" + run["id"]
+    repo = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], cwd=owner, text=True).strip()
+    relative = owner.relative_to(Path(repo))
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "worktree", "add", "-b", branch, str(path), "HEAD"], cwd=owner,
+                       stdout=sys.stderr, check=True)
+    actual = subprocess.check_output(["git", "branch", "--show-current"], cwd=path, text=True).strip()
+    if actual != branch or not (path / relative).is_dir():
+        raise ValueError(f"기존 작업 트리와 브랜치를 확인하세요: {path}")
+    return path / relative
+
+
+def execute_step(db, root, run, step, invoke, settings, locks, held):
+    role = step["agent"]
+    routing = role == "router" and run["workflow"] == "auto"
+    owner, policy = destination(root, run)
+    folder = owner if routing else checkout(root, run, owner)
+    if folder not in held:
+        locks.enter_context(lock(root, "project:" + str(folder)))
+        held.add(folder)
+    if policy:
+        policy = dict(policy, source=str(folder / Path(policy["source"]).relative_to(owner)), project=str(folder))
+        if not Path(policy["source"]).is_file():
+            raise ValueError("작업 트리에서 등록된 정책 원본을 찾을 수 없습니다.")
+    runtime = provider(root, owner, role, run["host"], bool(policy), settings)
+    skill = step.get("skill")
+    run.update(state="running", directory=str(folder), current=dict(step=step["id"], agent=role, skill=skill, runtime=runtime))
+    record(db, run, f"오케스트레이터 → {role} | {step['id']} | 스킬 {skill or '없음'} | {runtime}")
+    role_text = (PLUGIN / "agents" / (role + ".md")).read_text(encoding="utf-8")
+    skill_text = (PLUGIN / "skills" / skill / "SKILL.md").read_text(encoding="utf-8") if skill else ""
+    profile = {}
+    index = workspace.state_dir(root) / workspace.INDEX
+    if index.is_file():
+        data = workspace.read_object(index)
+        profile = next((p for p in data["projects"] if root / p["path"] == owner), {})
+    context = dict(task=run["task"], step=step["task"], project=profile, topic=run["topic"],
+                   policy=policy, workspace=str(root), working_directory=str(folder), prior=run["history"])
+    target = owner
+    if step["id"] == "issue-draft":
+        target = issue_project(root, run, owner)
+        fmt = issues.issue_format(target)
+        if run["flags"].get("publish_issue") or (workspace.state_dir(target) / "issues.json").is_file():
+            context["issue_format"] = fmt
+            context["issue_project"] = str(target)
+    project_rules = rules.resolve(target, role, skill, run["workflow"], step["id"])
+    if project_rules:
+        context["project_rules"] = project_rules
+    instructions = (PLUGIN / "AGENTS.md").read_text(encoding="utf-8")
+    output = ('JSON 객체 한 개만 반환한다. status는 ok, blocked, decision, rework, already_implemented 중 하나다. '
+              'summary에 근거 파일, 실행한 검사와 결과, 후속 단계에 필요한 사실을 기록한다. '
+              'blocked는 환경·설계·수동 검사 차단, decision은 사용자 결정, rework는 실제 수정이 필요한 검토 결과다. '
+              'already_implemented는 구현 전 점검에서만 쓴다.')
+    output += rules.prompt(project_rules)
+    if "issue_format" in context:
+        output += ' ok 결과에 fields 객체를 포함한다. issue_format의 모든 {{이름}}에 대응하는 문자열을 작성한다.'
+    if step.get("assess"):
+        output += ' ok인 경우 flags 객체에 다음 각 키의 불리언을 포함한다: ' + ', '.join(step["assess"])
+    if role == "qa":
+        output += ' ok인 경우 실제 실행한 명령·결과 또는 재현 관찰을 evidence 문자열 배열에 넣는다.'
+    if routing:
+        output += (' route 값을 다음 중 하나로 지정한다: ' + ', '.join(NAMES + ["inquiry", "clarification"])
+                   + '. 정책 워크플로우에는 요청에 대응하는 등록된 topic을 함께 반환한다.')
+    prompt = (f"{instructions}\n{role_text}\n{skill_text}\n"
+              "현재 단계를 직접 수행하고 다른 실행기를 호출하지 않는다. 원격 게시·병합·배포는 수행하지 않는다. "
+              "변경은 지정된 작업 디렉터리에서만 한다. 로컬 이슈·PR 초안은 결과에 포함한다.\n"
+              + json.dumps(context, ensure_ascii=False) + "\n" + output)
+    writable = role in {"developer", "specification", "architect", "policy", "planner", "qa"} and not step.get("readonly")
+    response = invoke(runtime, folder, prompt, writable=writable, capture=True)
+    if response.returncode:
+        raise ValueError(f"{runtime} 종료 코드 {response.returncode}. 실제 변경을 확인하고 재개하세요.")
+    result = read_result(response.stdout.decode("utf-8"))
+    try:
+        rules.check(project_rules, result)
+    except ValueError as error:
+        # Preserve completed edits and partial evidence for the worker retrying this stage.
+        run["history"].append(dict(step=step["id"], status="incomplete_report", summary=result["summary"],
+                                   report=result.get("report"), project_rules=project_rules, reason=str(error)))
+        raise
+    result.pop("project_rules", None)
+    if project_rules:
+        result["project_rules"] = project_rules
+    result.pop("draft", None)
+    if "issue_format" in context and result["status"] == "ok":
+        result["draft"] = issues.render(context["issue_format"], result.get("fields"))
+    return result
+
+
+def issue_project(root, run, owner):
+    if run.get("issue_project"):
+        return workspace.local_path(root, run["issue_project"], directory=True)
+    return owner
+
+
+ROUTE = dict(id="route", agent="router", task="요청을 분류한다. 질문이면 답을 summary에 반환한다.")
+
+
+def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
+    locks = ExitStack()
+    held = set()
+    try:
+        while run["cursor"] < len(run["steps"]):
+            step = run["steps"][run["cursor"]]
+            if (step.get("when") and not run["flags"].get(step["when"])) or run["flags"].get(step.get("unless")):
+                run["cursor"] += 1
+                record(db, run, step["id"] + " 조건에 따라 생략")
+                continue
+            if "approval" in step:
+                run.update(state="waiting", current={"step": step["id"]}, reason=step["approval"], approval=True)
+                record(db, run, run["reason"])
+                return
+            if step.get("action") == "github-create":
+                owner, _ = destination(root, run)
+                target = issue_project(root, run, owner)
+                run.update(state="running", current={"step": step["id"], "action": "github-create"})
+                record(db, run, "GitHub 이슈 게시 시작")
+                fields = next((item["fields"] for item in reversed(run["history"]) if item.get("draft")), None)
+                if fields is None:
+                    raise ValueError("게시할 이슈 초안이 없습니다.")
+                issue = issues.publish(db, target, "local:" + run["id"], fields, retry_unconfirmed)
+                run["issue"] = issue
+                run["history"].append(dict(step=step["id"], status="ok", issue=issue))
+                run["cursor"] += 1
+                record(db, run, f"GitHub 이슈 #{issue['number']} {issue['url']}")
+                continue
+            result = execute_step(db, root, run, step, invoke, settings, locks, held)
+            status, detail = result["status"], result["summary"]
+            item = dict(step=step["id"], status=status, summary=detail)
+            if step["agent"] == "qa" and status == "ok":
+                evidence = result.get("evidence")
+                if not isinstance(evidence, list) or not evidence or not all(isinstance(v, str) and v.strip() for v in evidence):
+                    raise ValueError("QA 통과에는 실행 증거가 필요합니다.")
+                item["evidence"] = evidence
+            if "project_rules" in result:
+                item["project_rules"] = result["project_rules"]
+            if isinstance(result.get("report"), dict):
+                item["report"] = result["report"]
+            if "draft" in result and step["id"] == "issue-draft":
+                item.update(draft=result["draft"], fields=result["fields"])
+            run["history"].append(item)
+            if status in ("blocked", "decision"):
+                run.update(state="waiting", reason=detail, approval=status == "decision")
+                record(db, run, step["id"] + " 대기 | " + status)
+                return
+            if status == "rework":
+                target = step.get("retry")
+                if not target or run["reworks"] >= 3:
+                    run.update(state="waiting", reason=detail)
+                    record(db, run, "재작업 확인 필요")
+                    return
+                run["reworks"] += 1
+                run["flags"]["implemented"] = False
+                run["cursor"] = next(i for i, s in enumerate(run["steps"]) if s["id"] == target)
+                record(db, run, "재작업 → " + target)
+                continue
+            if status == "already_implemented":
+                if step["agent"] != "preflight":
+                    raise ValueError("이미 구현됨은 구현 전 점검에서만 반환할 수 있습니다.")
+                run["flags"]["implemented"] = True
+            for key in step.get("assess", []):
+                flags = result.get("flags")
+                if not isinstance(flags, dict) or not isinstance(flags.get(key), bool):
+                    raise ValueError(f"영향 분석 결과 flags.{key}에 불리언 값이 필요합니다.")
+                run["flags"][key] = flags[key]
+            if run["workflow"] == "auto":
+                route = result.get("route")
+                if route == "clarification":
+                    run.update(state="waiting", reason=detail)
+                    record(db, run, "분류 확인 대기")
+                    return
+                if route != "inquiry":
+                    run["steps"] = steps(route)
+                    if run["flags"].get("publish_issue") and not any(s["id"] == "issue-publish" for s in run["steps"]):
+                        run["steps"].extend(steps("issue-create"))
+                    run.update(workflow=route, cursor=0, topic=run["topic"] or result.get("topic"))
+                    record(db, run, "업무 분류 → " + route)
+                    continue
+            run["cursor"] += 1
+            record(db, run, step["id"] + " 완료")
+        run.update(state="completed", current=None, reason="")
+        record(db, run, "로컬 워크플로우 완료")
+    except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt) as exc:
+        run.update(state="failed", reason=str(exc) or "실행 중단")
+        record(db, run, "중단 | " + run["reason"])
+    finally:
+        locks.close()
+
+
+def command(args, root, default_project, invoke, settings):
+    op = args.operation
+    if op == "list":
+        emit(NAMES)
+        return 0
+    if op == "show":
+        emit(steps(args.name))
+        return 0
+    if op == "brief":
+        defined = [ROUTE] if args.name == "auto" else steps(args.name)
+        if args.name != "auto" and not any(s["id"] == "issue-draft" for s in defined):
+            defined += steps("issue-create")
+        step = next((s for s in defined if s["id"] == args.step), None)
+        if step is None:
+            raise ValueError(f"단계를 찾을 수 없습니다: {args.step}")
+        brief = dict(workflow=args.name, **step)
+        if "agent" in step:
+            brief["instructions"] = (PLUGIN / "agents" / (step["agent"] + ".md")).read_text(encoding="utf-8")
+            brief["procedure"] = ((PLUGIN / "skills" / step["skill"] / "SKILL.md").read_text(encoding="utf-8")
+                                  if step.get("skill") else "")
+        owner = workspace.local_path(root, args.project, directory=True) if args.project else default_project
+        if args.topic:
+            brief["destination"] = workspace.target(root if (root / workspace.STATE / workspace.INDEX).is_file() else None,
+                                                    args.topic)
+            owner = Path(brief["destination"]["project"])
+        if "agent" in step:
+            brief["runtime"] = provider(root, owner, step["agent"], args.host, bool(args.topic), settings)
+        target = owner
+        if step["id"] in {"issue-draft", "issue-publish"}:
+            target = workspace.local_path(root, args.issue_project, directory=True) if args.issue_project else owner
+            brief["issue_project"] = target.relative_to(root).as_posix()
+            brief["issue_format"] = issues.issue_format(target)
+        if "agent" in step:
+            project_rules = rules.resolve(target, step["agent"], step.get("skill"), args.name, step["id"])
+            if project_rules:
+                brief["project_rules"] = project_rules
+                brief["procedure"] += "\n" + rules.prompt(project_rules)
+        brief["working_directory"] = str(owner)
+        brief["common_instructions"] = (PLUGIN / "AGENTS.md").read_text(encoding="utf-8")
+        emit(brief)
+        return 0
+    db = database(root)
+    try:
+        if op == "publish-issue":
+            check_local_worker()
+            project = workspace.local_path(root, args.project, directory=True)
+            fields = json.load(sys.stdin) if args.fields_file == "-" else workspace.read_object(Path(args.fields_file))
+            if not args.request_id.strip():
+                raise ValueError("같은 이슈를 식별할 request-id가 필요합니다.")
+            key = "external:" + args.request_id
+            with lock(root, key):
+                emit(issues.publish(db, project, key, fields, args.retry_unconfirmed))
+            return 0
+        if op == "announce":
+            step = next((s for s in steps(args.name) if s["id"] == args.step and "agent" in s), None)
+            if step is None:
+                raise ValueError("알림에 해당하는 에이전트 단계를 찾을 수 없습니다.")
+            message = (f"Orca → {step['agent']} | {args.name}/{args.step} | "
+                       f"스킬 {step.get('skill', '')} | {args.runtime} | {args.event}")
+            print(f"{args.dispatch} | {message}", flush=True)
+            if sys.platform == "darwin" and notifications(db):
+                desktop_notice(message)
+            return 0
+        if op == "notify":
+            if args.setting != "status":
+                with db:
+                    db.execute("INSERT OR REPLACE INTO preferences VALUES('notify',?)", (args.setting,))
+            emit({"macOS_notifications": notifications(db)})
+            return 0
+        if op == "status":
+            if args.id:
+                emit(observed(db, root, args.id))
+            else:
+                emit([summary(observed(db, root, row[0])) for row in db.execute("SELECT id FROM runs ORDER BY rowid DESC")])
+            return 0
+        if op == "watch":
+            watch(db, root, args.id)
+            return 0
+        if op == "cancel":
+            with lock(root, "run:" + args.id):
+                run = load(db, args.id)
+                if run["state"] not in {"completed", "cancelled"}:
+                    run.update(state="cancelled", reason=args.reason)
+                    record(db, run, "실행 취소")
+                emit(summary(run))
+            return 0
+        if op == "start":
+            project = args.project if args.project is not None else default_project.relative_to(root).as_posix()
+            workspace.local_path(root, project, directory=True)
+            run = dict(id=uuid4().hex[:12], workflow=args.name, host=args.host, topic=args.topic,
+                       task=args.task, steps=[ROUTE] if args.name == "auto" else steps(args.name),
+                       project=project, isolate=args.worktree, history=[], cursor=0, flags={},
+                       state="ready", current=None, reworks=0, reason="")
+            if args.issue_project:
+                workspace.local_path(root, args.issue_project, directory=True)
+                run["issue_project"] = args.issue_project
+            run["flags"]["publish_issue"] = args.publish_issue or args.name == "issue-create"
+            if args.publish_issue and args.name != "auto" and not any(s["id"] == "issue-publish" for s in run["steps"]):
+                run["steps"].extend(steps("issue-create"))
+            run_id = run["id"]
+        else:
+            run_id = args.id
+        check_local_worker()
+        with lock(root, "run:" + run_id):
+            if op == "resume":
+                run = load(db, run_id)
+                if run["state"] in {"completed", "cancelled"}:
+                    raise ValueError("이미 종료한 실행입니다.")
+                if not args.answer.strip():
+                    raise ValueError("재개 근거를 입력하세요.")
+                if run.get("approval") and not args.approve:
+                    raise ValueError("사용자가 확정한 결정은 --approve와 함께 기록하세요. 거절은 workflow cancel로 종료하세요.")
+                if args.topic:
+                    if run["topic"] and args.topic != run["topic"]:
+                        raise ValueError("진행 중인 정책의 소유 대상을 바꿀 수 없습니다.")
+                    run["topic"] = args.topic
+                step = run["steps"][run["cursor"]] if run["cursor"] < len(run["steps"]) else {}
+                run["history"].append(dict(step=step.get("id"), status="user", summary=args.answer))
+                if "approval" in step and run["state"] == "waiting":
+                    run["cursor"] += 1
+                run.update(state="ready", reason="", approval=False)
+            record(db, run, "오케스트레이터 시작" if op == "start" else "오케스트레이터 재개")
+            drive(db, root, run, invoke, settings, getattr(args, "retry_unconfirmed", False))
+            emit(summary(run))
+            return 1 if run["state"] == "failed" else 0
+    finally:
+        db.close()
