@@ -177,6 +177,21 @@ python3 "$BLUE_RUNNER" workflow start policy-change --topic 환불 --publish-iss
 - “초안만 작성해 줘”는 기존 흐름의 초안 단계에서 끝난다. “이슈도 등록해 줘”는 `--publish-issue`로 게시까지 수행한다. 같은 실행이 중단되면 원래 ID로 재개한다. 응답이 끊긴 경우 게시 시 본문 끝에 붙인 숨은 실행 표시로 기존 이슈를 찾아 번호·링크를 복구한다.
 - Orca에서는 코디네이터가 초안 워커의 `fields`를 받아 같은 게시 명령을 호출한다. 재배정 때도 같은 Run과 논리적 이슈 식별자를 사용한다. 결과는 해당 Run에서, 로컬 CLI 결과는 `workflow status <실행 ID>`에서 확인한다.
 
+## 터미널에서 진행 상황과 작업일지 보기
+
+세션에서 **“Blue Harness로 방금 실행한 작업일지를 보여 줘”**라고 요청하거나 Claude Code에서 `/blue-harness:activity`를 호출한다. 설치된 스킬이 실행 기록을 조회한다. 별도 터미널에서 직접 보려면 **작업할 워크스페이스**에서 아래처럼 실행한다. `BLUE_RUNNER`는 설치된 플러그인의 `scripts/blue.py` 절대 경로다. “이 프로젝트의 실시간 관찰 명령을 경로까지 알려 줘”라고 요청해도 된다.
+
+```sh
+# 작업을 시작하기 전에 별도 터미널에서 켜 두면 이후 모든 실행의 단계가 표시된다.
+python3 "$BLUE_RUNNER" workflow watch --follow
+
+# 가장 최근 이벤트가 속한 작업의 일지. ID를 주면 해당 실행만 조회한다.
+python3 "$BLUE_RUNNER" workflow journal
+python3 "$BLUE_RUNNER" workflow journal "$RUN_ID"
+```
+
+로컬 워크플로우 일지는 실행 순서, 실제 배정된 역할·스킬·실행기, 생략·재작업, 저장된 단계 결과와 QA 근거를 보여 준다. 필요할 때 `workflow journal "$RUN_ID" > 작업일지.md`로 새 파일에 저장할 수 있다. `run`으로 위임한 단일 역할은 `role:<ID>`로 호출·종료를, Orca는 코디네이터가 확인해 보낸 전환을 `orca:<Run ID>`로 기록한다. 세션이 도구 출력을 접거나 완료 후에 표시해도 별도 관찰 터미널에는 새 이벤트가 들어온다. 일반 채팅이나 현재 세션 안에서 직접 수행한 작업은 워크플로우 이력에 나타나지 않을 수 있다.
+
 ## 독립 CLI에서 실행하고 관찰하기
 
 ```sh
@@ -195,7 +210,7 @@ python3 "$BLUE_RUNNER" workflow resume <실행ID> --answer '대표만 허용하�
 python3 "$BLUE_RUNNER" workflow cancel <실행ID> --reason '정책 변경 철회'
 ```
 
-실행 상태·결정·단계별 근거는 해당 워크스페이스의 `.blue-harness/runtime/workflows.sqlite3`에 저장한다. 모델 응답 오류나 검사 차단은 원인을 확인한 후 같은 ID로 재개한다. 리뷰와 QA의 재작업은 최대 세 번 자동으로 돌아가며, QA 통과에는 실행 근거가 필요하다. 실행 중 프로세스가 종료되면 status에서 중단 상태를 확인하고 실제 변경과 남은 프로세스를 확인한 뒤 재개한다. watch는 독립 CLI의 실행 기록을 읽는다. Orca로 지시한 작업의 진행은 Orca에서 본다. orca-workflow 코디네이터는 확인한 Dispatch 전환을 `workflow announce`로 전달해 같은 터미널 표시와 선택적 macOS 알림을 사용한다. 알림 명령은 워커를 실행하거나 Orca 상태를 변경하지 않는다.
+실행 상태·결정·단계별 근거는 해당 워크스페이스의 `.blue-harness/runtime/workflows.sqlite3`에 저장한다. 모델 응답 오류나 검사 차단은 원인을 확인한 후 같은 ID로 재개한다. 리뷰와 QA의 재작업은 최대 세 번 자동으로 돌아가며, QA 통과에는 실행 근거가 필요하다. 실행 중 프로세스가 종료되면 status에서 중단 상태를 확인하고 실제 변경과 남은 프로세스를 확인한 뒤 재개한다. ID를 준 기본 watch는 로컬 실행이 종료·대기하면 끝난다. --follow는 계속 관찰한다. Orca로 지시한 작업의 진행은 Orca에서 본다. orca-workflow 코디네이터는 확인한 Dispatch 전환을 `workflow announce`로 전달해 같은 터미널 표시와 선택적 macOS 알림을 사용한다. 알림 명령은 워커를 실행하거나 Orca 상태를 변경하지 않는다.
 
 | 워크플로우 | 로컬 실행 단계 |
 | --- | --- |

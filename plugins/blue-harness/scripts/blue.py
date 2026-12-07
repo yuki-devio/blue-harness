@@ -6,6 +6,9 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from uuid import uuid4
+
+import activity
 
 import rules
 import workspace
@@ -268,7 +271,21 @@ def main():
                    f"영향 검토 문서: {json.dumps(destination['related'], ensure_ascii=False)}\n")
     elif catalog_root:
         context = f"프로젝트 목록과 역할: {catalog_root / workspace.STATE / workspace.INDEX}\n"
-    return run_role(runtime, args.role, task, root, context, args.skill)
+    workflow.check_local_worker()
+    db = workflow.database(catalog_root or root)
+    run_id = "role:" + uuid4().hex[:12]
+    label = f"단일 역할 {args.role} | 스킬 {args.skill or '없음'} | {runtime}"
+    try:
+        activity.external_event(db, run_id, "run", label + " | 호출", sys.stderr)
+        try:
+            code = run_role(runtime, args.role, task, root, context, args.skill)
+        except (ValueError, OSError, KeyboardInterrupt) as exc:
+            activity.external_event(db, run_id, "run", label + f" | 중단 · {exc}", sys.stderr)
+            raise
+        activity.external_event(db, run_id, "run", label + f" | 종료 코드 {code}", sys.stderr)
+        return code
+    finally:
+        db.close()
 
 
 if __name__ == "__main__":

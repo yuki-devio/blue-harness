@@ -1,5 +1,6 @@
 import json
 import os
+import select
 from pathlib import Path
 import subprocess
 import sys
@@ -162,6 +163,25 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(json.loads(self.call("status").stdout), [])
         self.assertFalse(self.trace.exists())
 
+    def test_follow_before_first_run_and_orca_journal(self):
+        self.assertIn("실행이 없습니다", self.call("journal").stdout)
+        with subprocess.Popen([sys.executable, str(CLI), "workflow", "watch", "--follow"], cwd=self.root,
+                              env=self.env, stdout=subprocess.PIPE, text=True) as process:
+            try:
+                self.assertTrue(select.select([process.stdout], [], [], 5)[0])
+                self.assertIn("관찰 중", process.stdout.readline())
+                for event in ("started", "completed"):
+                    self.call("announce", "implementation", "--step", "review", "--run-id", "run1",
+                              "--dispatch", "d1", "--runtime", "codex", "--event", event)
+                self.assertTrue(select.select([process.stdout], [], [], 5)[0])
+                self.assertIn("orca:run1", process.stdout.readline())
+                text = self.call("journal", "orca:run1").stdout
+                self.assertLess(text.index("started"), text.index("completed"))
+                self.assertIn("implementation/review | 스킬 code-review | codex", text)
+                self.assertEqual(text, self.call("journal").stdout)
+            finally:
+                process.terminate()
+
     def test_routed_policy_workflow_and_events(self):
         self.call("notify", "on")
         self.responses(answer(route="policy-change", topic="환불"), answer(flags={"design": False, "plan": False}),
@@ -175,6 +195,10 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("스킬 policy-change | codex", events)
         self.assertIn("design 조건에 따라 생략", events)
         self.assertIn("로컬 워크플로우 완료", events)
+        journal = self.call("journal", result["id"]).stdout
+        for detail in ["policy-change", "스킬 policy-change | codex", "환불 기간을 14일로",
+                       "design 조건에 따라 생략", "단계 결과", "completed"]:
+            self.assertIn(detail, journal)
         if sys.platform == "darwin":
             self.assertTrue(self.notices.exists())
 

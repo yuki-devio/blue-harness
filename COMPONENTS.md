@@ -58,6 +58,7 @@
 | --- | --- |
 | [init · 워크스페이스 초기화](plugins/blue-harness/skills/init/SKILL.md) | 처음 접한 워크스페이스에서 프로젝트별 역할·문서 관례·정책 원본을 조사하거나 갱신한다. |
 | [setup · 실행기 설정](plugins/blue-harness/skills/setup/SKILL.md) | 프로젝트 업무 지침·양식과 역할별 Claude Code·Codex 선택을 설정하고 요청 시 Codex 네이티브 역할을 등록한다. |
+| [activity · 실행 관찰과 작업일지](plugins/blue-harness/skills/activity/SKILL.md) | 현재 워크스페이스의 기록에서 실행한 워크플로우·에이전트·스킬을 확인하거나 Markdown 일지를 조회한다. |
 | [deliver · 전체 작업 진행](plugins/blue-harness/skills/deliver/SKILL.md) | 자연어 요청 하나를 계획부터 검증까지 여러 단계로 처리할 워크플로우에 연결한다. |
 | [route · 단일 역할 배정](plugins/blue-harness/skills/route/SKILL.md) | 특정 역할 하나를 요청했을 때 그 역할을 어느 CLI에서 수행할지 결정한다. |
 | [policy · 정책 변경 요청](plugins/blue-harness/skills/policy/SKILL.md) | “환불 정책을 바꿔줘” 같은 요청에서 등록된 주제와 원본을 찾아 정책 변경 흐름을 시작한다. |
@@ -97,6 +98,7 @@
 | [workspace.py](plugins/blue-harness/scripts/workspace.py) | 폴더를 분석해 프로젝트 목록을 만들고 정책 키를 소유 프로젝트·원본 파일·항목 위치로 변환한다. |
 | [rules.py](plugins/blue-harness/scripts/rules.py) | 프로젝트 지침과 양식을 저장·조회하고 단계에 맞게 조합해 완료 보고서의 필수 항목을 검사한다. |
 | [issues.py](plugins/blue-harness/scripts/issues.py) | 프로젝트 양식 적용, GitHub 게시, 재시도 시 기존 번호·URL 복구를 담당한다. |
+| [activity.py](plugins/blue-harness/scripts/activity.py) | SQLite 이벤트를 터미널로 중계하고 실행별 Markdown 작업일지를 출력한다. |
 | [workflow.py](plugins/blue-harness/scripts/workflow.py) | 로컬 단계를 실행·기록·재개하고, Orca가 사용할 단계 지침과 진행 알림을 제공한다. |
 | [플러그인 AGENTS.md](plugins/blue-harness/AGENTS.md) | 설치된 하네스가 여러 프로젝트에서 따를 소유권·문서 편집·승인·검증 규칙을 정의한다. |
 | [저장소 AGENTS.md](AGENTS.md) | Blue Harness 자체를 수정할 때 사용할 원본 위치와 검증 명령을 지정한다. |

@@ -97,6 +97,17 @@ class HarnessTest(unittest.TestCase):
                         self.assertIn("-p", args)
                         self.assertEqual("plan" in args, role != "implementer")
 
+    def test_single_role_journal_preserves_stdout_and_exit_status(self):
+        self.configure("codex")
+        self.env["TEST_EXIT"] = "7"
+        result = self.invoke("run", "reviewer", "--skill", "code-review", task="리뷰", check=False)
+        self.assertEqual(result.returncode, 7)
+        self.assertEqual(json.loads(result.stdout)[0], "codex")
+        journal = self.invoke("workflow", "journal").stdout
+        self.assertIn("role:", journal)
+        self.assertIn("단일 역할 reviewer | 스킬 code-review | codex", journal)
+        self.assertIn("종료 코드 7", journal)
+
     def test_failures(self):
         self.env["TEST_EXIT"] = "7"
         self.assertEqual(self.invoke("run", "reviewer", "--task", "review", check=False).returncode, 7)

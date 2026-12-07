@@ -1,7 +1,6 @@
 """Local, resumable Blue Harness workflows for macOS, Linux and WSL."""
 import argparse
 from contextlib import contextmanager, ExitStack
-from datetime import datetime, timezone
 import fcntl
 import hashlib
 import json
@@ -13,6 +12,7 @@ import sys
 import time
 from uuid import uuid4
 
+import activity
 import issues
 import rules
 import workspace
@@ -58,6 +58,7 @@ def arguments(commands):
     announce = actions.add_parser("announce", help="Orca가 확인한 실제 Dispatch의 단계 전환 알림")
     announce.add_argument("name", choices=NAMES)
     announce.add_argument("--step", required=True)
+    announce.add_argument("--run-id", help="같은 Orca Run의 Dispatch를 묶을 식별자")
     announce.add_argument("--dispatch", required=True)
     announce.add_argument("--runtime", required=True, choices=["claude", "codex"])
     announce.add_argument("--event", required=True, choices=["started", "waiting", "completed", "failed"])
@@ -70,9 +71,11 @@ def arguments(commands):
     start.add_argument("--worktree", action="store_true", help="대상 저장소 HEAD에서 별도 브랜치와 작업 트리 생성")
     start.add_argument("--publish-issue", action="store_true", help="이슈 초안 다음에 GitHub 게시 실행")
     start.add_argument("--issue-project", help="이슈 대상 프로젝트의 워크스페이스 상대 경로")
-    for op in ("status", "watch"):
+    for op in ("status", "watch", "journal"):
         sub = actions.add_parser(op)
         sub.add_argument("id", nargs="?")
+        if op == "watch":
+            sub.add_argument("--follow", action="store_true", help="새 단계와 다음 실행도 중단할 때까지 관찰")
     resume = actions.add_parser("resume")
     resume.add_argument("id")
     resume.add_argument("--answer", required=True, help="결정 내용 또는 실패·중단 뒤 확인한 재시도 근거")
@@ -128,8 +131,7 @@ def desktop_notice(message):
 
 
 def record(db, run, message):
-    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    line = f"[{stamp}] {run['id']} {run['workflow']} | {message}"
+    line = activity.line_for(run["id"], run["workflow"], message)
     with db:
         db.execute("INSERT OR REPLACE INTO runs(id,data) VALUES(?,?)",
                    (run["id"], json.dumps(run, ensure_ascii=False)))
@@ -186,7 +188,7 @@ def summary(run):
 
 def watch(db, root, run_id):
     if run_id is None:
-        row = db.execute("SELECT run FROM events ORDER BY seq DESC LIMIT 1").fetchone()
+        row = db.execute("SELECT events.run FROM events JOIN runs ON runs.id=events.run ORDER BY events.seq DESC LIMIT 1").fetchone()
         if row is None:
             raise ValueError("관찰할 실행이 없습니다.")
         run_id = row[0]
@@ -257,7 +259,6 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
     runtime = provider(root, owner, role, run["host"], bool(policy), settings)
     skill = step.get("skill")
     run.update(state="running", directory=str(folder), current=dict(step=step["id"], agent=role, skill=skill, runtime=runtime))
-    record(db, run, f"오케스트레이터 → {role} | {step['id']} | 스킬 {skill or '없음'} | {runtime}")
     role_text = (PLUGIN / "agents" / (role + ".md")).read_text(encoding="utf-8")
     skill_text = (PLUGIN / "skills" / skill / "SKILL.md").read_text(encoding="utf-8") if skill else ""
     profile = {}
@@ -297,6 +298,7 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
               "변경은 지정된 작업 디렉터리에서만 한다. 로컬 이슈·PR 초안은 결과에 포함한다.\n"
               + json.dumps(context, ensure_ascii=False) + "\n" + output)
     writable = role in {"developer", "specification", "architect", "policy", "planner", "qa"} and not step.get("readonly")
+    record(db, run, f"오케스트레이터 → {role} | {step['id']} | 스킬 {skill or '없음'} | {runtime}")
     response = invoke(runtime, folder, prompt, writable=writable, capture=True)
     if response.returncode:
         raise ValueError(f"{runtime} 종료 코드 {response.returncode}. 실제 변경을 확인하고 재개하세요.")
@@ -476,7 +478,8 @@ def command(args, root, default_project, invoke, settings):
                 raise ValueError("알림에 해당하는 에이전트 단계를 찾을 수 없습니다.")
             message = (f"Orca → {step['agent']} | {args.name}/{args.step} | "
                        f"스킬 {step.get('skill', '')} | {args.runtime} | {args.event}")
-            print(f"{args.dispatch} | {message}", flush=True)
+            run_id = "orca:" + (args.run_id or args.dispatch)
+            activity.external_event(db, run_id, args.name, f"{args.dispatch} | {message}")
             if sys.platform == "darwin" and notifications(db):
                 desktop_notice(message)
             return 0
@@ -492,8 +495,14 @@ def command(args, root, default_project, invoke, settings):
             else:
                 emit([summary(observed(db, root, row[0])) for row in db.execute("SELECT id FROM runs ORDER BY rowid DESC")])
             return 0
+        if op == "journal":
+            activity.journal(db, root, args.id, observed)
+            return 0
         if op == "watch":
-            watch(db, root, args.id)
+            if args.follow:
+                activity.follow(db, args.id)
+            else:
+                watch(db, root, args.id)
             return 0
         if op == "cancel":
             with lock(root, "run:" + args.id):
