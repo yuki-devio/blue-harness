@@ -173,6 +173,9 @@ def main():
             sub.add_argument("--skill", choices=rules.SKILLS)
             sub.add_argument("--topic", help="policy 역할에 필요한 정책 키")
             sub.add_argument("--task", help="생략하면 표준 입력에서 읽기")
+    dashboard_cli = commands.add_parser("dashboard", help="이 워크스페이스의 로컬 실행 기록 대시보드")
+    dashboard_cli.add_argument("--workspace", help="실행 기록을 저장한 워크스페이스 경로")
+    dashboard_cli.add_argument("--port", type=int, default=8765, help="로컬 포트 (기본 8765, 0이면 자동 선택)")
     pull_requests.arguments(commands)
     rules.arguments(commands)
     workflow.arguments(commands)
@@ -198,6 +201,21 @@ def main():
         print(json.dumps(index, ensure_ascii=False, indent=2))
         return 0
     catalog_root = workspace.find_root(Path.cwd())
+    if args.action == "dashboard":
+        import dashboard
+        if args.workspace:
+            root = Path(args.workspace).resolve(strict=True)
+        elif catalog_root:
+            root = catalog_root
+        else:
+            try:
+                root = project_root()
+            except ValueError:
+                root = Path.cwd()
+        if not root.is_dir():
+            raise ValueError("워크스페이스 디렉터리를 지정하세요.")
+        dashboard.serve(root, args.port)
+        return 0
     if getattr(args, "workspace", None):
         catalog_root = Path(args.workspace).resolve(strict=True)
         if not (workspace.state_dir(catalog_root) / workspace.INDEX).is_file():

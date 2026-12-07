@@ -179,3 +179,45 @@ def comment_decision(project, url, key, body):
                 return note["html_url"]
     posted = api(project, comments, "--method", "POST", "--input", "-", payload={"body": marker + "\n" + body})
     return json.loads(posted)["html_url"]
+
+
+def event_receipt(project, url, event_id, comment_id):
+    """Verify a specific remote change and its issue before linking it to a run."""
+    issue = linked_issue(url)
+    repo = issue.rsplit("/issues/", 1)[0]
+    identifier = event_id if event_id is not None else comment_id
+    if identifier <= 0:
+        raise ValueError("양의 정수 GitHub ID가 필요합니다.")
+    if event_id is not None:
+        endpoint = f"{repo}/issues/events/{identifier}"
+        item = json.loads(api(project, endpoint))
+        if (item.get("issue") or {}).get("url", "").lower() != ("https://api.github.com/" + issue).lower():
+            raise ValueError("라벨 이벤트가 지정한 작업 이슈와 다릅니다.")
+        action = {"labeled": "라벨 추가", "unlabeled": "라벨 제거"}.get(item.get("event"))
+        name = (item.get("label") or {}).get("name")
+        if not action or not name:
+            raise ValueError("GitHub 라벨 추가·제거 이벤트를 지정하세요.")
+        description = action + " · " + name
+        link = f"{url.rstrip('/')}#event-{identifier}"
+        actor = item.get("actor")
+    else:
+        endpoint = f"{repo}/issues/comments/{identifier}"
+        item = json.loads(api(project, endpoint))
+        if item.get("issue_url", "").lower() != ("https://api.github.com/" + issue).lower():
+            raise ValueError("댓글이 지정한 작업 이슈와 다릅니다.")
+        description = "이슈 댓글 확인"
+        link = item["html_url"]
+        actor = item.get("user")
+    if item.get("id") != identifier:
+        raise ValueError("GitHub 응답의 이벤트 ID가 다릅니다.")
+    return endpoint, f"GitHub {description} · {(actor or {}).get('login') or '사용자 미확인'} · {item['created_at']} · {link}"
+
+
+def publication_note(db, key, issue):
+    note = f"GitHub 이슈 #{issue['number']} 등록 확인 · {issue['url']}"
+    row = db.execute("SELECT draft FROM issue_posts WHERE id=?", (key,)).fetchone()
+    if row:
+        labels = json.loads(row[0]).get("labels")
+        if labels:
+            note += " · 등록 시 확인한 라벨 " + ", ".join(labels)
+    return note

@@ -54,11 +54,18 @@ def arguments(commands):
     brief.add_argument("--issue-project", help="이슈 형식을 소유하는 프로젝트의 상대 경로")
     post = actions.add_parser("publish-issue", help="Orca 등 외부 조정자가 요청한 GitHub 이슈 한 건 게시")
     post.add_argument("--request-id", required=True, help="재시도에도 동일한 Orca Run과 작업 식별자")
+    post.add_argument("--run-id", help="게시 영수증을 연결할 실제 Orca Run ID")
     post.add_argument("--project", required=True, help="이슈 대상 프로젝트 상대 경로")
     post.add_argument("--fields-file", required=True, help="양식에 대입할 JSON 객체 파일, 표준 입력은 -")
     post.add_argument("--retry-unconfirmed", action="store_true", help="이전 요청이 미생성임을 확인한 뒤 재시도")
+    change = actions.add_parser("issue-event", help="기존 GitHub 라벨 이벤트 또는 댓글을 확인해 실행에 연결")
+    change.add_argument("id", help="로컬 실행 ID 또는 orca:<Run ID>")
+    change.add_argument("--issue-url", required=True)
+    kind = change.add_mutually_exclusive_group(required=True)
+    kind.add_argument("--label-event-id", type=int)
+    kind.add_argument("--comment-id", type=int)
     announce = actions.add_parser("announce", help="Orca가 확인한 실제 Dispatch의 단계 전환 알림")
-    announce.add_argument("name", choices=NAMES)
+    announce.add_argument("name", choices=["auto", *NAMES])
     announce.add_argument("--step", required=True)
     announce.add_argument("--run-id", help="같은 Orca Run의 Dispatch를 묶을 식별자")
     announce.add_argument("--dispatch", required=True)
@@ -66,6 +73,13 @@ def arguments(commands):
     announce.add_argument("--event", required=True, choices=["started", "progress", "waiting", "completed", "failed"])
     announce.add_argument("--worker-directory", help="확인된 Orca 워커의 실제 작업 폴더")
     announce.add_argument("--message", help="워커가 보고한 현재 작업 또는 결과 요약")
+    announce.add_argument("--parent-dispatch", help="이 배정을 유발한 실제 상위 Dispatch ID")
+    announce.add_argument("--policy-decision", help="이 워커에 실제 전달한 승인된 정책")
+    announce.add_argument("--issue-url", help="이 배정과 연결된 실제 작업 이슈 URL")
+    coordinator = actions.add_parser("orca-run", help="확인된 Orca Run의 시작·대기·종료 기록")
+    coordinator.add_argument("id")
+    coordinator.add_argument("--event", required=True, choices=["started", "waiting", "completed", "failed"])
+    coordinator.add_argument("--task", required=True, help="이 Run의 작업 제목 또는 요청")
     start = actions.add_parser("start")
     start.add_argument("name", choices=["auto", *NAMES])
     start.add_argument("--host", choices=["claude", "codex"])
@@ -79,6 +93,8 @@ def arguments(commands):
     for op in ("status", "watch", "journal"):
         sub = actions.add_parser(op)
         sub.add_argument("id", nargs="?")
+        if op == "journal":
+            sub.add_argument("--save", action="store_true", help="실행 문서를 재생성하고 경로 출력")
         if op == "watch":
             sub.add_argument("--worker", help="이 워커 ID의 실행 기록만 관찰")
             sub.add_argument("--follow", action="store_true", help="새 단계와 다음 실행도 중단할 때까지 관찰")
@@ -138,7 +154,17 @@ def desktop_notice(message):
         print(f"macOS 알림 전송 실패: {error}", file=sys.stderr)
 
 
-def record(db, run, message, worker_result=False):
+def record_receipt(db, root, run_id, source, key, note):
+    with db:
+        db.execute("CREATE TABLE IF NOT EXISTS event_receipts (run TEXT, receipt TEXT, PRIMARY KEY(run, receipt))")
+        inserted = db.execute("INSERT OR IGNORE INTO event_receipts VALUES (?,?)", (run_id, key))
+        if inserted.rowcount:
+            line = activity.line_for(run_id, source, note)
+            db.execute("INSERT INTO events(run,message) VALUES(?,?)", (run_id, line))
+    activity.refresh_document(db, root, run_id)
+
+
+def record(db, root, run, message, worker_result=False):
     current = run.get("current") or {}
     if worker_result and current.get("worker"):
         worker = dict(kind="cli", worker=current["worker"], role=current["agent"], step=current["step"],
@@ -149,6 +175,7 @@ def record(db, run, message, worker_result=False):
         db.execute("INSERT OR REPLACE INTO runs(id,data) VALUES(?,?)",
                    (run["id"], json.dumps(run, ensure_ascii=False)))
         db.execute("INSERT INTO events(run,message) VALUES(?,?)", (run["id"], line))
+    activity.refresh_document(db, root, run["id"])
     print(activity.readable(line), file=sys.stderr, flush=True)
     if sys.platform == "darwin" and notifications(db):
         desktop_notice(activity.readable(line) if message.startswith(workers.PREFIX) else message)
@@ -192,8 +219,11 @@ def provider(root, owner, role, host, is_policy, settings):
     return agents.get(role) or (agents.get("implementer") if role == "developer" else None) or host or primary
 
 
-def summary(run):
+def summary(run, root):
     result = {k: run.get(k) for k in ("id", "workflow", "state", "current", "directory", "reason")}
+    path = activity.document_path(workspace.state_dir(root) / "runtime", run["id"])
+    if path.is_file():
+        result["journal_path"] = str(path)
     if run.get("pending_policy") is not None:
         result["pending_policy"] = run["pending_policy"]
     if run.get("applied_policies"):
@@ -333,8 +363,21 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
     worker = dict(kind="cli", worker=uuid4().hex[:12], step=step["id"], role=role,
                   skill=skill, runtime=runtime, parent=run["id"])
     run["current"]["worker"] = worker["worker"]
-    record(db, run, workers.message(worker, "오케스트레이터 배정", step["task"],
-                                    location=workers.location(folder), explain=True))
+    trace = {}
+    if run.get("router_worker"):
+        trace["routed_by"] = run["router_worker"]
+    detour = run.get("policy_return")
+    if detour:
+        trace["policy_phase"] = str(detour["start"])
+        trace["policy_reason"] = detour["decision"]
+        trace["policy_topic"] = run["topic"]
+        trace["requested_by"] = detour.get("requested_by")
+    if role == "developer" and context.get("applied_policies"):
+        trace["delivered"] = context["applied_policies"]
+    if run.get("work_issue"):
+        trace["issue_url"] = run["work_issue"]
+    record(db, root, run, workers.message(worker, "오케스트레이터 배정", step["task"],
+                                         location=workers.location(folder), explain=True, **trace))
     observer = dict(root=str(root), run=run["id"], source=run["workflow"], worker=worker)
     stamp = pull_requests.snapshot(folder) if role in {"reviewer", "qa"} else None
     response = invoke(runtime, folder, prompt, writable=writable, capture=True, observer=observer)
@@ -377,7 +420,7 @@ def begin_policy_change(root, run, topic, decision):
     implementation = next(i for i, step in enumerate(parent["steps"]) if step["id"] == "implement")
     parent["cursor"] = min(parent["cursor"], implementation)
     parent["flags"]["implemented"] = False
-    parent.update(decision=decision, start=len(run["history"]))
+    parent.update(decision=decision, start=len(run["history"]), requested_by=(run.get("current") or {}).get("worker"))
     policy_steps = [s for s in steps("policy-change") if s["id"] not in {"issue-draft", "issue-publish"}]
     policy_steps.append(dict(id="policy-handoff", action="return-to-implementation"))
     run.update(policy_return=parent, pending_policy=None, workflow="policy-change", steps=policy_steps,
@@ -406,7 +449,10 @@ def finish_policy_change(db, root, run):
     for k in ("workflow", "task", "steps", "cursor", "topic", "flags", "reworks"):
         run[k] = parent[k]
     run.update(current=None, state="ready", reason="")
-    record(db, run, "정책 반영 완료 → 구현 흐름 복귀 " + record_entry.get("issue_comment", ""))
+    handoff = f"정책 리뷰 완료 · {record_entry['topic']} · {source} → 원래 {activity.WORKFLOWS.get(run['workflow'], run['workflow'])} 흐름 복귀"
+    if record_entry.get("issue_comment"):
+        handoff += " · GitHub 결정 댓글 확인 " + record_entry["issue_comment"]
+    record(db, root, run, handoff)
 
 
 def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
@@ -418,11 +464,11 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
             run["current"] = dict(step=step["id"])
             if (step.get("when") and not run["flags"].get(step["when"])) or run["flags"].get(step.get("unless")):
                 run["cursor"] += 1
-                record(db, run, step["id"] + " 조건에 따라 생략")
+                record(db, root, run, step["id"] + " 조건에 따라 생략")
                 continue
             if "approval" in step:
                 run.update(state="waiting", current={"step": step["id"]}, reason=step["approval"], approval=True)
-                record(db, run, run["reason"])
+                record(db, root, run, run["reason"])
                 return
             if step.get("action") == "return-to-implementation":
                 finish_policy_change(db, root, run)
@@ -431,7 +477,7 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                 owner, _ = destination(root, run)
                 target = issue_project(root, run, owner)
                 run.update(state="running", current={"step": step["id"], "action": "github-create"})
-                record(db, run, "GitHub 이슈 게시 시작")
+                record(db, root, run, "GitHub 이슈 게시 시작")
                 fields = next((item["fields"] for item in reversed(run["history"]) if item.get("draft")), None)
                 if fields is None:
                     raise ValueError("게시할 이슈 초안이 없습니다.")
@@ -439,7 +485,7 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                 run["issue"] = issue
                 run["history"].append(dict(step=step["id"], status="ok", issue=issue))
                 run["cursor"] += 1
-                record(db, run, f"GitHub 이슈 #{issue['number']} {issue['url']}")
+                record(db, root, run, issues.publication_note(db, "local:" + run["id"], issue))
                 continue
             result = execute_step(db, root, run, step, invoke, settings, locks, held)
             status, detail = result["status"], result["summary"]
@@ -463,18 +509,18 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                 run["pending_policy"] = {"topic": result.get("policy_topic")}
             if status in ("blocked", "decision"):
                 run.update(state="waiting", reason=detail, approval=status == "decision")
-                record(db, run, "대기 · " + status, worker_result=True)
+                record(db, root, run, "대기 · " + status, worker_result=True)
                 return
             if status == "rework":
                 target = step.get("retry")
                 if not target or run["reworks"] >= 3:
                     run.update(state="waiting", reason=detail)
-                    record(db, run, "재작업 확인 필요", worker_result=True)
+                    record(db, root, run, "재작업 확인 필요", worker_result=True)
                     return
                 run["reworks"] += 1
                 run["flags"]["implemented"] = False
                 run["cursor"] = next(i for i, s in enumerate(run["steps"]) if s["id"] == target)
-                record(db, run, "재작업 → " + activity.STEPS.get(target, target), worker_result=True)
+                record(db, root, run, "재작업 → " + activity.STEPS.get(target, target), worker_result=True)
                 continue
             if status == "already_implemented":
                 if step["agent"] != "preflight":
@@ -489,22 +535,23 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                 route = result.get("route")
                 if route == "clarification":
                     run.update(state="waiting", reason=detail)
-                    record(db, run, "분류 확인 대기", worker_result=True)
+                    record(db, root, run, "분류 확인 대기", worker_result=True)
                     return
                 if route != "inquiry":
                     run["steps"] = steps(route)
                     if run["flags"].get("publish_issue") and not any(s["id"] == "issue-publish" for s in run["steps"]):
                         run["steps"].extend(steps("issue-create"))
+                    run["router_worker"] = item["worker"]
                     run.update(workflow=route, cursor=0, topic=run["topic"] or result.get("topic"))
-                    record(db, run, "업무 분류 → " + activity.WORKFLOWS.get(route, route), worker_result=True)
+                    record(db, root, run, "업무 분류 → " + activity.WORKFLOWS.get(route, route), worker_result=True)
                     continue
             run["cursor"] += 1
-            record(db, run, "완료 · " + workers.compact(detail), worker_result=True)
+            record(db, root, run, "완료 · " + workers.compact(detail), worker_result=True)
         run.update(state="completed", current=None, reason="")
-        record(db, run, "로컬 워크플로우 완료")
+        record(db, root, run, "로컬 워크플로우 완료")
     except (OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt) as exc:
         run.update(state="failed", reason=str(exc) or "실행 중단")
-        record(db, run, "중단" if (run.get("current") or {}).get("worker") else "중단 | " + run["reason"], worker_result=True)
+        record(db, root, run, "중단" if (run.get("current") or {}).get("worker") else "중단 | " + run["reason"], worker_result=True)
     finally:
         locks.close()
 
@@ -560,10 +607,40 @@ def command(args, root, default_project, invoke, settings):
                 raise ValueError("같은 이슈를 식별할 request-id가 필요합니다.")
             key = "external:" + args.request_id
             with lock(root, key):
-                emit(issues.publish(db, project, key, fields, args.retry_unconfirmed))
+                issue = issues.publish(db, project, key, fields, args.retry_unconfirmed)
+                if args.run_id:
+                    run_id = "orca:" + args.run_id
+                    note = issues.publication_note(db, key, issue)
+                    record_receipt(db, root, run_id, "issue-create", key, note)
+                emit(issue)
+            return 0
+        if op == "issue-event":
+            row = db.execute("SELECT data FROM runs WHERE id=?", (args.id,)).fetchone()
+            if row:
+                run = json.loads(row[0])
+                linked = [run.get("work_issue"), (run.get("issue") or {}).get("url")]
+                if args.issue_url.rstrip("/") not in linked:
+                    raise ValueError("이 실행에 연결된 GitHub 작업 이슈를 지정하세요.")
+                source = run["workflow"]
+            elif args.id.startswith("orca:") and db.execute("SELECT 1 FROM events WHERE run=?", (args.id,)).fetchone():
+                source = "Orca"
+            else:
+                raise ValueError("기록된 실행 ID가 필요합니다.")
+            key, note = issues.event_receipt(root, args.issue_url, args.label_event_id, args.comment_id)
+            record_receipt(db, root, args.id, source, key, note)
+            print(note)
+            return 0
+        if op == "orca-run":
+            if not args.id.strip() or not args.task.strip():
+                raise ValueError("확인한 Run ID와 요청을 지정하세요.")
+            run_id = "orca:" + args.id
+            message = activity.COORDINATOR + json.dumps(dict(state=args.event, task=args.task), ensure_ascii=False)
+            activity.external_event(db, run_id, "Orca", message)
+            activity.refresh_document(db, root, run_id)
             return 0
         if op == "announce":
-            step = next((s for s in steps(args.name) if s["id"] == args.step and "agent" in s), None)
+            defined = [ROUTE] if args.name == "auto" else steps(args.name)
+            step = next((s for s in defined if s["id"] == args.step and "agent" in s), None)
             if step is None:
                 raise ValueError("알림에 해당하는 에이전트 단계를 찾을 수 없습니다.")
             if args.event == "progress" and not (args.message or "").strip():
@@ -571,6 +648,13 @@ def command(args, root, default_project, invoke, settings):
             worker = dict(kind="orca", worker=args.dispatch, step=args.step, role=step["agent"],
                           skill=step.get("skill"), runtime=args.runtime, parent=args.run_id)
             extra = {}
+            if args.parent_dispatch:
+                extra["routed_by"] = args.parent_dispatch
+            if args.issue_url:
+                issues.linked_issue(args.issue_url)
+                extra["issue_url"] = args.issue_url
+            if args.policy_decision:
+                extra["delivered"] = [{"decision": args.policy_decision}]
             if args.worker_directory:
                 folder = Path(args.worker_directory)
                 if not folder.is_absolute() or not folder.is_dir():
@@ -582,6 +666,7 @@ def command(args, root, default_project, invoke, settings):
             message = workers.message(worker, state, detail, explain=args.event == "started", **extra)
             run_id = "orca:" + (args.run_id or args.dispatch)
             activity.external_event(db, run_id, args.name, message)
+            activity.refresh_document(db, root, run_id)
             if sys.platform == "darwin" and notifications(db):
                 desktop_notice(state + " · " + step["agent"])
             return 0
@@ -595,10 +680,14 @@ def command(args, root, default_project, invoke, settings):
             if args.id:
                 emit(observed(db, root, args.id))
             else:
-                emit([summary(observed(db, root, row[0])) for row in db.execute("SELECT id FROM runs ORDER BY rowid DESC")])
+                emit([summary(observed(db, root, row[0]), root) for row in db.execute("SELECT id FROM runs ORDER BY rowid DESC")])
             return 0
         if op == "journal":
-            activity.journal(db, root, args.id, observed)
+            run_id = args.id or activity.latest_run(db)
+            if args.save and run_id:
+                print(activity.save_document(db, root, run_id, observed))
+            else:
+                activity.journal(db, root, run_id, observed)
             return 0
         if op == "watch":
             if args.follow:
@@ -611,8 +700,8 @@ def command(args, root, default_project, invoke, settings):
                 run = load(db, args.id)
                 if run["state"] not in {"completed", "cancelled"}:
                     run.update(state="cancelled", reason=args.reason)
-                    record(db, run, "실행 취소")
-                emit(summary(run))
+                    record(db, root, run, "실행 취소")
+                emit(summary(run, root))
             return 0
         if op == "start":
             project = args.project if args.project is not None else default_project.relative_to(root).as_posix()
@@ -664,9 +753,12 @@ def command(args, root, default_project, invoke, settings):
                 elif "approval" in step and run["state"] == "waiting":
                     run["cursor"] += 1
                 run.update(state="ready", reason="", approval=False)
-            record(db, run, "오케스트레이터 시작" if op == "start" else "오케스트레이터 재개")
+            transition = "오케스트레이터 시작" if op == "start" else "오케스트레이터 재개 · " + args.answer
+            if op == "resume" and policy_change:
+                transition = f"사용자 정책 결정 승인 · {run['topic']} · {args.answer} → 정책 변경 흐름 시작"
+            record(db, root, run, transition)
             drive(db, root, run, invoke, settings, getattr(args, "retry_unconfirmed", False))
-            emit(summary(run))
+            emit(summary(run, root))
             return 1 if run["state"] == "failed" else 0
     finally:
         db.close()

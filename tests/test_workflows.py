@@ -239,6 +239,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("기술 설계 단계 조건에 따라 생략", events)
         self.assertIn("로컬 워크플로우 완료", events)
         journal = self.call("journal", result["id"]).stdout
+        self.assertIn("        - **정책 원본 편집 에이전트**", journal)
         for detail in ["policy-change", "정책 편집 스킬 (policy-change) · Codex", "환불 기간을 14일로",
                        "기술 설계 단계 조건에 따라 생략", "단계 결과", "completed"]:
             self.assertIn(detail, journal)
@@ -331,6 +332,61 @@ print(json.dumps(data))
         applied = calls[-3][2]["applied_policies"][0]
         self.assertEqual((applied["decision"], applied["source"]), ("14일", str(self.docs / "terms.md")))
         self.assertTrue(applied["issue_comment"].endswith("#comment"))
+        path = Path(done["journal_path"])
+        self.assertEqual(str(path), state["journal_path"])
+        saved = path.read_text()
+        tree = saved.split("## 실행 및 인계 구조", 1)[1].split("## 실행 순서", 1)[0]
+        self.assertIn("    - **개발 에이전트**", tree)
+        self.assertIn("        - **정책 변경 · 환불**", tree)
+        self.assertIn("            - **정책 원본 편집 에이전트**", tree)
+        self.assertIn("정책 인계 수신 · 14일", tree)
+        self.assertIn("demo/project#9", tree)
+        timeline = saved.split("## 실행 순서", 1)[1].split("## 단계 결과", 1)[0]
+        order = ["개발 에이전트", "대기 · decision", "사용자 정책 결정 승인 · 환불 · 14일",
+                 "정책 원본 편집 에이전트", "리뷰 에이전트", "GitHub 결정 댓글 확인",
+                 "개발 에이전트", "리뷰 에이전트", "품질 검증 에이전트"]
+        offset = 0
+        for text in order:
+            offset = timeline.index(text, offset) + len(text)
+        self.assertIn("14일 경계 검사", saved)
+        self.assertEqual(timeline.count("GitHub 결정 댓글 확인"), 1)
+        path.unlink()
+        self.assertEqual(Path(self.call("journal", run, "--save").stdout.strip()), path)
+        self.assertEqual(path.read_text(), saved)
+
+    def test_verified_issue_event_updates_orca_document_once(self):
+        run = "orca:test/7"
+        self.call("announce", "implementation", "--step", "implement", "--runtime", "codex",
+                  "--dispatch", "d7", "--run-id", "test/7", "--event", "started")
+        folder = self.root / ".blue-harness/runtime/journals"
+        doc, = folder.glob("*.md")
+        gh = self.root.parent / "gh"
+        gh.write_text("""#!/usr/bin/env python3
+import json, sys
+endpoint = sys.argv[4]
+identifier = int(endpoint.split('/')[-1])
+target = 'https://api.github.com/repos/owner/repo/issues/' + ('2' if identifier == 41 else '1')
+if '/comments/' in endpoint:
+    obj = dict(user={'login':'sam'}, issue_url=target, html_url='https://github.com/owner/repo/issues/1#issuecomment-43')
+else:
+    obj = dict(issue={'url':target}, event='unlabeled' if identifier == 42 else 'labeled',
+               label={'name':'policy-review'}, actor={'login':'sam'})
+print(json.dumps(dict(obj,id=identifier,created_at='2026-12-08T10:00:00Z')))
+""")
+        gh.chmod(0o755)
+        args = ["issue-event", run, "--issue-url", "https://github.com/owner/repo/issues/1"]
+        original = doc.read_text()
+        self.assertNotEqual(self.call(*args, "--label-event-id", "41", check=False).returncode, 0)
+        self.assertEqual(doc.read_text(), original)
+        for num in (40, 42, 42):
+            self.call(*args, "--label-event-id", str(num))
+        self.call(*args, "--comment-id", "43")
+        text = doc.read_text()
+        self.assertEqual(text.count("라벨 추가 · policy-review"), 1)
+        self.assertEqual(text.count("라벨 제거 · policy-review"), 1)
+        self.assertIn("sam · 2026-12-08T10:00:00Z", text)
+        self.assertIn("#issuecomment-43", text)
+        self.assertEqual(Path(self.call("journal", run, "--save").stdout.strip()), doc)
 
     def test_policy_decision_during_qa_returns_to_developer_worktree(self):
         for project in (self.app, self.docs):

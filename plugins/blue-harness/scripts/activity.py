@@ -1,13 +1,21 @@
 """Terminal views over persisted harness events, including older local runs."""
 from datetime import datetime, timezone
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
+import fcntl
+import hashlib
 import json
+import os
+import re
+import sqlite3
+import tempfile
 import sys
 import time
 
 import workers
 
+
+COORDINATOR = "@coordinator "
 
 AGENTS = {
     "router": "업무 분류", "specification": "기획·명세", "policy": "정책 원본 편집",
@@ -77,6 +85,9 @@ def readable(line):
         return line
     title = {"run": "단일 역할", "session": "호스트 세션"}.get(source, WORKFLOWS.get(source, source) + " 워크플로우")
     prefix = f"[{clock}] {title} · {run_id}"
+    if message.startswith(COORDINATOR):
+        info = json.loads(message[len(COORDINATOR):])
+        return prefix + " · Orca 오케스트레이터 " + ORCA_EVENTS.get(info["state"], info["state"]) + " · " + info["task"]
     if message.startswith(workers.PREFIX):
         return prefix + " · " + workers.render(json.loads(message[len(workers.PREFIX):]), assignment, STEPS, AGENTS, RUNTIMES)
     parts = message.split(" | ")
@@ -148,39 +159,265 @@ def follow(db, run_id=None, worker=None):
         return
 
 
-def journal(db, root, run_id, observed):
+def latest_run(db):
+    row = db.execute("SELECT run FROM events ORDER BY seq DESC LIMIT 1").fetchone()
+    return row[0] if row else None
+
+
+def document_path(runtime, run_id):
+    if re.fullmatch(r"[a-zA-Z0-9_-]{1,96}", run_id):
+        name = run_id
+    else:
+        # Includes external IDs with slashes, colons, Unicode or long names.
+        name = "external-" + hashlib.sha256(run_id.encode()).hexdigest()
+    return runtime / "journals" / (name + ".md")
+
+
+def save_document(db, root, run_id, observed=None):
+    path = document_path(root / ".blue-harness/runtime", run_id)
+    if path.parent.is_symlink():
+        raise ValueError(f"작업일지 폴더가 심볼릭 링크입니다: {path.parent}")
+    path.parent.mkdir(exist_ok=True)
+    # Serialize snapshots for this run. An older Orca writer cannot overwrite a newer one.
+    lock = path.with_suffix(".lock")
+    with os.fdopen(os.open(lock, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        with tempfile.NamedTemporaryFile("w", dir=path.parent, encoding="utf-8", delete=False) as stream:
+            temp = Path(stream.name)
+            try:
+                journal(db, root, run_id, observed, stream=stream, compact=True)
+                stream.flush()
+                temp.replace(path)
+            finally:
+                temp.unlink(missing_ok=True)
+    return path
+
+
+def refresh_document(db, root, run_id):
+    try:
+        return save_document(db, root, run_id)
+    except (OSError, ValueError, sqlite3.Error) as error:
+        print(f"작업일지 갱신 실패 · {error} · workflow journal {run_id} --save 로 재생성하세요.", file=sys.stderr)
+
+
+def timeline_entry(line):
+    header, sep, message = line.partition(" | ")
+    if sep and message.startswith(workers.PREFIX):
+        data = json.loads(message[len(workers.PREFIX):])
+        if data["state"] == "도구 호출":
+            return None
+        stamp = datetime.fromisoformat(header.partition("]")[0].lstrip("[")).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+        role = AGENTS.get(data.get("role"), data.get("role") or "코디네이터")
+        role = role + " 에이전트" if data.get("role") else role
+        phase = STEPS.get(data.get("step"), data.get("step"))
+        fields = [stamp, role, phase, data["state"]] if phase else [stamp, role, data["state"]]
+        if data.get("skill"):
+            fields.append(SKILLS.get(data["skill"], data["skill"]) + " 스킬")
+        if data.get("detail"):
+            fields.append(data["detail"])
+        return " · ".join(fields)
+    return readable(line)
+
+
+ISSUE_LINK = re.compile(r"https://github\.com/([\w.-]+)/([\w.-]+)/issues/(\d+)(?:#[\w-]+)?")
+
+
+def node(title, detail=""):
+    return dict(title=title, notes=[detail] if detail else [], children=[])
+
+
+def execution_tree(run_id, run, events):
+    """Group observed workers by actual assignment, routing decision and policy interruption."""
+    orca = run_id.startswith("orca:")
+    root_title = "Orca 오케스트레이터" if orca else ("로컬 오케스트레이터" if run else "호스트 세션")
+    root = node(root_title)
+    assignments, phases = {}, {}
+    deferred = []
+    last_router = active_router = None
+    links = {}
+
+    def remember_links(text):
+        for match in ISSUE_LINK.finditer(text):
+            links[match[0]] = f"{match[1]}/{match[2]}#{match[3]}"
+
+    if run and run.get("work_issue"):
+        remember_links(run["work_issue"])
+    for line in events:
+        header, _, message = line.partition(" | ")
+        source = header.rsplit(" ", 1)[-1]
+        if message.startswith(COORDINATOR):
+            data = json.loads(message[len(COORDINATOR):])
+            root["notes"].append("Orca Run " + ORCA_EVENTS.get(data["state"], data["state"]) + " · " + data["task"])
+            continue
+        if not message.startswith(workers.PREFIX):
+            parts = message.split(" | ")
+            if len(parts) == 4 and parts[0].startswith("오케스트레이터 → "):
+                role = parts[0].split(" → ", 1)[1]
+                item = node(AGENTS.get(role, role) + " 에이전트", readable(line).split("\n", 1)[-1])
+                (active_router or root)["children"].append(item)
+                if role == "router":
+                    last_router = item
+            elif len(parts) == 6 and parts[1].startswith("Orca → "):
+                dispatch = parts[0]
+                if dispatch not in assignments:
+                    role = parts[1].split(" → ", 1)[1]
+                    assignments[dispatch] = node(AGENTS.get(role, role) + " 에이전트", "Dispatch " + dispatch)
+                    root["children"].append(assignments[dispatch])
+                assignments[dispatch]["notes"].append(readable(line))
+            elif message.startswith("업무 분류 →") and last_router:
+                active_router = last_router
+                active_router["notes"].append(message)
+            if message.startswith(("오케스트레이터 시작", "오케스트레이터 재개", "사용자 정책 결정 승인",
+                                   "정책 리뷰 완료", "GitHub", "로컬 워크플로우 완료", "실행 취소", "중단")):
+                if not message.startswith("GitHub"):
+                    root["notes"].append(message)
+                remember_links(message)
+            continue
+        data = json.loads(message[len(workers.PREFIX):])
+        key = data["worker"]
+        state = data["state"]
+        if state == "도구 호출":
+            continue
+        if key not in assignments:
+            role = data.get("role")
+            title = AGENTS.get(role, role or workers.KINDS.get(data["kind"], "워커"))
+            item = node(title + (" 에이전트" if role else ""))
+            skill = data.get("skill")
+            item["notes"].append(" · ".join(filter(None, (
+                WORKFLOWS.get(source, source), STEPS.get(data.get("step"), data.get("step")), role,
+                (SKILLS.get(skill, skill) + " 스킬 (" + skill + ")") if skill else "",
+                RUNTIMES.get(data.get("runtime"), data.get("runtime")), "워커 " + key))))
+            loc = data.get("location")
+            if loc:
+                item["notes"].append(workers.describe_location(loc))
+            parent = assignments.get(data.get("routed_by")) or assignments.get(data.get("parent")) or active_router or root
+            phase = data.get("policy_phase")
+            if phase:
+                if phase not in phases:
+                    phases[phase] = node("정책 변경 · " + data["policy_topic"], "승인된 결정 · " + data["policy_reason"])
+                    (assignments.get(data.get("requested_by")) or parent)["children"].append(phases[phase])
+                parent = phases[phase]
+            parent["children"].append(item)
+            if data.get("routed_by") and data["routed_by"] not in assignments and not phase:
+                deferred.append((parent, item, data["routed_by"]))
+            assignments[key] = item
+        item = assignments[key]
+        detail = data.get("detail", "")
+        item["notes"].append(state + (" · " + detail if detail else ""))
+        if data.get("issue_url"):
+            remember_links(data["issue_url"])
+            label = links.get(data["issue_url"].rstrip("/"))
+            if label and "연결 이슈 · " + label not in item["notes"]:
+                item["notes"].append("연결 이슈 · " + label)
+        for policy in data.get("delivered", []):
+            item["notes"].append("정책 인계 수신 · " + policy["decision"])
+            if policy.get("summary"):
+                item["notes"].append("전달한 변경 내용 · " + policy["summary"])
+            if policy.get("source"):
+                item["notes"].append("전달한 원본 · " + policy["source"])
+            if policy.get("issue_comment"):
+                item["notes"].append("작업 이슈 댓글 · " + policy["issue_comment"])
+                remember_links(policy["issue_comment"])
+        if data.get("role") == "router" and state.startswith("업무 분류 →"):
+            active_router = item
+    # Concurrent Orca dispatches can report the child before the parent.
+    def contains(item, target):
+        return item is target or any(contains(child, target) for child in item["children"])
+
+    for previous, child, parent_id in deferred:
+        parent = assignments.get(parent_id)
+        if parent and not contains(child, parent):
+            previous["children"] = [sibling for sibling in previous["children"] if sibling is not child]
+            parent["children"].append(child)
+        else:
+            child["notes"].append("보고된 상위 Dispatch · " + parent_id)
+    if orca and not root["notes"]:
+        root["notes"].append("기록된 Orca Dispatch 기준")
+    return root, links
+
+
+def write_tree(write, item, depth=0):
+    indent = "    " * depth
+    write(indent + "- **" + item["title"].replace("\n", " ") + "**")
+    for note in item["notes"]:
+        write(indent + "    - " + note.replace("\n", " "))
+    for child in item["children"]:
+        write_tree(write, child, depth + 1)
+
+
+def journal(db, root, run_id, observed, stream=None, compact=False):
+    write = partial(print, file=stream or sys.stdout)
     if run_id is None:
-        row = db.execute("SELECT run FROM events ORDER BY seq DESC LIMIT 1").fetchone()
-        if not row:
-            print("이 워크스페이스에 기록된 Blue Harness 실행이 없습니다.")
+        run_id = latest_run(db)
+        if not run_id:
+            write("이 워크스페이스에 기록된 Blue Harness 실행이 없습니다.")
             return
-        run_id = row[0]
-    # Read the state and timeline in one snapshot, including during execution.
+    run, events = journal_snapshot(db, root, run_id, observed)
+    write_journal(run_id, run, events, stream, compact)
+
+
+def journal_snapshot(db, root, run_id, observed):
     db.execute("BEGIN")
     try:
-        local = db.execute("SELECT 1 FROM runs WHERE id=?", (run_id,)).fetchone()
-        run = observed(db, root, run_id) if local else None
+        local = db.execute("SELECT data FROM runs WHERE id=?", (run_id,)).fetchone()
+        run = (observed(db, root, run_id) if observed else json.loads(local[0])) if local else None
         events = [row[0] for row in db.execute("SELECT message FROM events WHERE run=? ORDER BY seq", (run_id,))]
     finally:
         db.rollback()
     if not events and not run:
         raise ValueError(f"실행 기록을 찾을 수 없습니다: {run_id}")
-    print(f"# Blue Harness 작업일지 · {run_id}")
+    return run, events
+
+
+def write_structure(write, run_id, run, events):
+    tree, links = execution_tree(run_id, run, events)
+    write("\n## 실행 및 인계 구조\n")
+    write_tree(write, tree)
+    if links:
+        write("\n## 관련 이슈\n")
+        for url, label in links.items():
+            write(f"- [{label}]({url})")
+
+
+def write_journal(run_id, run, events, stream, compact):
+    write = partial(print, file=stream or sys.stdout)
+    write(f"# Blue Harness 작업일지 · {run_id}")
     if run:
-        print(f"\n워크플로우 `{run['workflow']}` · 상태 `{run['state']}`")
-        print("\n## 요청\n\n" + run["task"])
-    print("\n## 실행 순서\n")
+        parent = run.get("policy_return") or run
+        write(f"\n워크플로우 `{WORKFLOWS.get(run['workflow'], run['workflow'])}` · 상태 `{run['state']}`")
+        write("\n## 요청\n\n" + parent["task"])
+        if run.get("work_issue"):
+            write("\n작업 이슈 · " + run["work_issue"])
+        if run.get("reason"):
+            write("\n현재 상태의 사유 · " + run["reason"])
+        for policy in run.get("applied_policies", []):
+            write("\n## 반영된 정책 · " + policy["topic"])
+            write("\n- 승인된 결정 · " + policy["decision"])
+            write("- 원본 · " + policy["source"] + " · " + str(policy["locator"]))
+            write("- 수정 결과 · " + policy["summary"])
+            if policy.get("issue_comment"):
+                write("- [GitHub 결정 댓글](" + policy["issue_comment"] + ")")
+    if compact:
+        write_structure(write, run_id, run, events)
+    write("\n## 실행 순서\n")
     for event in events:
-        print("    " + readable(event).replace("\n", "\n    "))
+        if compact:
+            entry = timeline_entry(event)
+            if entry:
+                write("- " + entry.replace("\n", " "))
+        else:
+            write("    " + readable(event).replace("\n", "\n    "))
+    if not compact:
+        write_structure(write, run_id, run, events)
     if run and run["history"]:
-        print("\n## 단계 결과")
+        write("\n## 단계 결과")
         for item in run["history"]:
-            print(f"\n### {item['step']} · {item['status']}")
+            write(f"\n### {STEPS.get(item['step'], item['step'])} · {item['status']}")
             if item.get("summary"):
-                print("\n" + item["summary"])
+                write("\n" + item["summary"])
             for evidence in item.get("evidence", []):
-                print("\n- " + evidence)
+                write("\n- " + evidence)
             if item.get("report"):
-                print("\n    " + json.dumps(item["report"], ensure_ascii=False))
+                write("\n    " + json.dumps(item["report"], ensure_ascii=False))
             if item.get("issue"):
-                print("\n" + item["issue"]["url"])
+                write("\n" + item["issue"]["url"])

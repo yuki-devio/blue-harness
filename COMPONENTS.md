@@ -103,6 +103,7 @@
 | [워커 관찰 훅](plugins/blue-harness/scripts/worker_hook.py) | 호스트가 제공한 서브에이전트 시작·종료와 도구 호출을 실행 로그에 연결한다. |
 | [workers.py](plugins/blue-harness/scripts/workers.py) | 워커 종류와 담당 작업, 실제 Git 워크트리·브랜치를 터미널에 표시한다. |
 | [pull_requests.py](plugins/blue-harness/scripts/pull_requests.py) | 리뷰 범위와 PR 커밋을 대조하고 지정한 PR에 요약 댓글 또는 줄별 리뷰를 게시한다. |
+| [dashboard.py](plugins/blue-harness/scripts/dashboard.py) | 워크스페이스 실행 목록, 에이전트 배정·정책 인계 상세, 이슈와 Markdown 작업일지를 로컬 브라우저에 표시한다. |
 | [activity.py](plugins/blue-harness/scripts/activity.py) | SQLite 이벤트를 터미널로 중계하고 실행별 Markdown 작업일지를 출력한다. |
 | [workflow.py](plugins/blue-harness/scripts/workflow.py) | 로컬 단계를 실행·기록·재개하고, Orca가 사용할 단계 지침과 진행 알림을 제공한다. |
 | [플러그인 AGENTS.md](plugins/blue-harness/AGENTS.md) | 설치된 하네스가 여러 프로젝트에서 따를 소유권·문서 편집·승인·검증 규칙을 정의한다. |
@@ -129,6 +130,7 @@
 | `.blue-harness.json` | 이 프로젝트의 기본 실행기와 에이전트별 실행기 선택을 저장한다. |
 | `.blue-harness/workspace.json` | `init`이 찾은 프로젝트의 경로·설명·역할·기술과 추가로 조사할 후보를 담는다. |
 | `.blue-harness/ownership.json` | 확인한 정책 원본·소유 프로젝트·관련 문서와 팀 고유의 문서 관례를 보관한다. |
+| `.blue-harness/runtime/journals/*.md` | 실행마다 갱신되는 개발자용 인계·정책 결정·GitHub 변경·검증 기록이다. |
 | `.blue-harness/runtime/workflows.sqlite3` | 로컬 워크플로우의 실행 상태·단계별 결과·사용자 결정·이벤트와 알림 설정을 저장한다. |
 | `.blue-harness/runtime/worktrees/<실행ID>/` | `--worktree`로 실행한 작업의 독립 Git 작업 트리가 놓인다. |
 | `.codex/agents/blue_*.toml` | `register-codex`로 프로젝트에 직접 등록한 Codex 네이티브 에이전트 정의를 담는다. |
