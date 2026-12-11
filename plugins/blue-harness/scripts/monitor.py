@@ -1,4 +1,4 @@
-"""Project recorded worker lifecycles onto the orchestration monitor."""
+"""기록된 실행과 워커 이벤트로 대시보드의 단계별 진행 상태를 구성한다."""
 import json
 
 import activity

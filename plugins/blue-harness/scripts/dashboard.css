@@ -229,3 +229,8 @@ a.map-node:hover { border-color: #8c87c5; }
 aside { overflow-y: auto; }
 .recent-waits { margin: 10px 14px; padding-block: 8px; border-top: 1px solid var(--border); }
 .recent-waits > p { margin-top: 8px; }
+
+.catalog-tabs { flex-wrap: wrap; margin-bottom: 12px; }
+.panel .catalog-detail summary { padding: 0; color: var(--blue); white-space: nowrap; }
+.catalog-detail ol { margin: 8px 0; padding-left: 20px; }
+.catalog-detail li + li { margin-top: 6px; }

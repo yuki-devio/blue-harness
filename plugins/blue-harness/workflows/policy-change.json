@@ -1,5 +1,6 @@
 {
   "name": "policy-change",
+  "description": "정책 변경의 영향을 분석하고 원본과 관련 문서, 인수 조건을 갱신한다.",
   "steps": [
     {
       "id": "impact",

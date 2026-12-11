@@ -1,4 +1,4 @@
-"""Local, resumable Blue Harness workflows for macOS, Linux and WSL."""
+"""워크플로우의 단계를 실행하고 진행 상태를 저장해 중단된 작업을 재개한다."""
 import argparse
 from contextlib import contextmanager, ExitStack
 import fcntl

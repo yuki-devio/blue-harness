@@ -1,4 +1,4 @@
-"""Discover workspace-local project boundaries and resolve verified policy ownership."""
+"""워크스페이스의 프로젝트 경계를 찾고 정책을 소유한 프로젝트와 원본을 확인한다."""
 import json
 import os
 from pathlib import Path

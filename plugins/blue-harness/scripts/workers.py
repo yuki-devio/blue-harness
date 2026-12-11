@@ -1,4 +1,4 @@
-"""Worker activity shared by the CLI, Orca announcements and native host hooks."""
+"""CLI, Orca와 호스트 훅이 보고한 워커의 담당 작업과 실행 위치를 추적한다."""
 import json
 from pathlib import Path
 import subprocess

@@ -1,5 +1,6 @@
 {
   "name": "technical-change",
+  "description": "기술 변경의 호환성과 데이터 영향을 분석하고 설계와 후속 작업을 정리한다.",
   "steps": [
     {
       "id": "impact",

@@ -31,6 +31,25 @@ class DashboardTest(unittest.TestCase):
                 self.assertIn("아직 실행 기록", get("history"))
                 self.assertFalse((root / ".blue-harness/runtime").exists())
 
+                self.assertIn('href="/catalog"', get("active"))
+                catalog = get("catalog")
+                self.assertIn("리뷰 에이전트", catalog)
+                self.assertIn("변경된 코드·명세·계획", catalog)
+                filtered = get("catalog?group=skills&q=orchestrate")
+                self.assertIn("세션 조정", filtered)
+                self.assertNotIn("GitHub PR 리뷰", filtered)
+                bug_flow = get("catalog?group=workflows&q=bug-fix")
+                for text in ("결함을 재현", "버그 분석 에이전트", "원인 분석 스킬", "API·로직 설계 (조건부)", "품질 검증 에이전트"):
+                    self.assertIn(text, bug_flow)
+                self.assertIn("사용자 승인", get("catalog?group=workflows&q=decision-resolution"))
+                self.assertIn("자동 처리", get("catalog?group=workflows&q=issue-create"))
+                self.assertIn("SubagentStop", get("catalog?group=hooks"))
+                self.assertIn("worker_hook.py", get("catalog?group=scripts"))
+                with self.assertRaises(HTTPError) as missing_group:
+                    get("catalog?group=unknown")
+                self.assertEqual(missing_group.exception.code, 404)
+                self.assertFalse((root / ".blue-harness/runtime").exists())
+
                 def workflow(*args):
                     return subprocess.check_output([sys.executable, str(CLI), "workflow", *args], cwd=root, text=True)
 

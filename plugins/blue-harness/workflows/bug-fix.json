@@ -1,5 +1,6 @@
 {
   "name": "bug-fix",
+  "description": "보고된 결함을 재현한 뒤 수정하고 리뷰와 회귀 검증을 거친다.",
   "steps": [
     {
       "id": "reproduce",

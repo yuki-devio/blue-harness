@@ -1,4 +1,4 @@
-"""Non-blocking host hook. Store worker lifecycle and tool names, never transcripts."""
+"""호스트가 보낸 서브에이전트 시작·종료와 도구 이름을 기록한다."""
 import json
 import os
 from pathlib import Path

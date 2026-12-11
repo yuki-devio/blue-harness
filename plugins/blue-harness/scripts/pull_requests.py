@@ -1,4 +1,4 @@
-"""Review a specific GitHub pull request revision and publish its evidence."""
+"""GitHub PR의 검토 대상 커밋을 확인하고 리뷰 결과를 게시한다."""
 import hashlib
 import json
 from pathlib import Path

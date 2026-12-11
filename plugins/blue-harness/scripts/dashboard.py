@@ -1,4 +1,4 @@
-"""Local, read-only views of the active workspace's SQLite history and journals."""
+"""워크스페이스 실행 이력과 플러그인 구성요소를 로컬 대시보드에 표시한다."""
 from contextlib import closing, ExitStack
 from datetime import datetime
 from functools import lru_cache
@@ -19,6 +19,8 @@ import workspace
 import harness_history
 import monitor
 import workers
+import rules
+import workflow
 
 STYLE = Path(__file__).with_name("dashboard.css")
 PICKER_SCRIPT = Path(__file__).with_name("run-picker.js")
@@ -55,7 +57,8 @@ def tree_html(item):
 
 
 NAV = (("/active", "오케스트레이션", "tasks"), ("/history", "작업 이력", "history"),
-       ("/agents", "에이전트 로그", "agents"), ("/knowledge", "로컬 안티패턴", "history"), ("/mcp", "MCP 연결", "mcp"), ("/sources", "데이터 원본", "database"))
+       ("/agents", "에이전트 로그", "agents"), ("/knowledge", "로컬 안티패턴", "history"), ("/mcp", "MCP 연결", "mcp"), ("/sources", "데이터 원본", "database"),
+       ("/catalog", "하네스 구성요소", "nodes"))
 ICONS = {
     "nodes": '<rect x="2" y="8" width="5" height="5" rx="1"/><rect x="13" y="2" width="5" height="5" rx="1"/><rect x="13" y="13" width="5" height="5" rx="1"/><path d="M7 10.5h3V4.5h3m-3 6v5h3"/>',
     "wait": '<circle cx="10" cy="10" r="7"/><path d="M8 7v6m4-6v6"/>',
@@ -91,6 +94,92 @@ def profile_rows(root):
         return []
     stat = path.stat()
     return load_profile(path, (stat.st_ino, stat.st_mtime_ns, stat.st_size))
+
+
+CATALOG_GROUPS = {"agents": "에이전트", "skills": "스킬", "workflows": "워크플로우", "hooks": "훅", "scripts": "스크립트"}
+HOOK_LABELS = {"SessionStart": ("세션 시작", "새 세션에 플러그인의 공통 개발 지침을 전달한다."),
+               "SubagentStart": ("서브에이전트 시작", "새로 실행된 서브에이전트를 작업 이력에 연결한다."),
+               "PreToolUse": ("도구 호출 전", "워커가 호출하는 도구 이름을 활동 기록에 남긴다."),
+               "SubagentStop": ("서브에이전트 종료", "서브에이전트의 종료를 실행 이력에 기록한다.")}
+
+
+def catalog_steps(steps):
+    items = []
+    for step in steps:
+        title = activity.STEPS.get(step["id"], step["id"])
+        if "when" in step or "unless" in step:
+            title += " (조건부)"
+        role = step.get("agent")
+        skill = step.get("skill")
+        if role:
+            owner = activity.AGENTS.get(role, role) + " 에이전트"
+            if skill:
+                owner += " · " + activity.SKILLS.get(skill, skill) + " 스킬"
+        else:
+            owner = "사용자 승인" if "approval" in step else "자동 처리"
+        items.append("<li><strong>" + esc(title) + "</strong> · " + esc(owner)
+                     + "<small>" + esc(step.get("task") or step.get("approval", "")) + "</small></li>")
+    return (f'<details class="catalog-detail"><summary>단계 {len(steps)}개 보기</summary><ol>'
+            + "".join(items) + "</ol></details>")
+
+
+def catalog_view(root, group, search):
+    label = CATALOG_GROUPS[group]
+    package = workflow.PLUGIN
+    rows = []
+    needle = search.strip().casefold()
+
+    def add(key, name, description, details):
+        if any(needle in text.casefold() for text in (name, key, description)):
+            rows.append(["<strong>" + esc(name) + "</strong><small>" + esc(key) + "</small>",
+                         esc(description), details])
+
+    if group in {"agents", "skills", "workflows"}:
+        flows = {key: workflow.steps(key) for key in workflow.NAMES}
+        if group == "workflows":
+            for key, steps in flows.items():
+                spec = workspace.read_object(workflow.DEFINITIONS / (key + ".json"))
+                add(key, activity.WORKFLOWS.get(key, key), spec.get("description", ""), catalog_steps(steps))
+        else:
+            agents = group == "agents"
+            names = activity.AGENTS if agents else activity.SKILLS
+            field = "agent" if agents else "skill"
+            for key in (rules.ROLES if agents else rules.SKILLS):
+                path = package / group / (key + ".md" if agents else key + "/SKILL.md")
+                description, _ = rules.markdown_definition(path)
+                used = [activity.WORKFLOWS.get(flow, flow) for flow, steps in flows.items()
+                        if any(s.get(field) == key for s in steps)]
+                usage = " · ".join(used) if used else "직접 호출"
+                if agents and key == "router":
+                    usage = "자동 분류 또는 직접 호출"
+                add(key, names.get(key, key) + (" 에이전트" if agents else ""), description, esc(usage))
+    elif group == "hooks":
+        hooks = workspace.read_object(package / "hooks/hooks.json")["hooks"]
+        for key, groups in hooks.items():
+            name, description = HOOK_LABELS.get(key, (key, "호스트 이벤트에 등록된 명령을 실행한다."))
+            commands = [hook["command"] for handler in groups for hook in handler["hooks"] if "command" in hook]
+            add(key, name, description, "<code>" + esc(" · ".join(commands)) + "</code>")
+    else:
+        for path in sorted((package / "scripts").iterdir()):
+            if path.suffix not in {".py", ".js"} or not path.is_file():
+                continue
+            with path.open(encoding="utf-8") as source:
+                first = source.readline().strip()
+            description = first.strip('"') if path.suffix == ".py" else first.lstrip("/ ")
+            add(path.relative_to(package).as_posix(), path.name, description, esc(path.suffix[1:].upper()))
+
+    tabs = []
+    for key, title in CATALOG_GROUPS.items():
+        current = ' aria-current="page"' if key == group else ""
+        tabs.append(f'<a href="/catalog?group={key}"{current}>{title}</a>')
+    controls = ('<form class="filters"><input type="hidden" name="group" value="' + esc(group)
+                + '"><label>이름·설명 검색<input type="search" name="q" value="' + esc(search)
+                + '"></label><button>조회</button></form>')
+    last_column = {"workflows": "실행 순서", "hooks": "호출 명령", "scripts": "형식"}.get(group, "사용하는 흐름")
+    body = (heading("하네스 구성요소") + '<div class="tabs catalog-tabs">' + "".join(tabs) + "</div>" + controls
+            + f'<h2>{label} <em>{len(rows)}개</em></h2><section class="panel">'
+            + table(["이름", "하는 일", last_column], rows, "검색 결과가 없습니다.") + "</section>")
+    return page(root, "하네스 구성요소", body, "/catalog")
 
 
 def profile_view(root, group, query, number):
@@ -956,6 +1045,9 @@ def handler(root):
                     return self.send(page(root, key, content), "text/html")
                 query = {k: v[0] for k, v in parse_qs(url.query).items() if k in {"q", "source", "state", "page", "live", "run", "field", "project", "scope"}}
                 number = min(10000000, max(1, int(query.pop("page", "1"))))
+                if url.path == "/catalog":
+                    group = parse_qs(url.query).get("group", ["agents"])[0]
+                    return self.send(catalog_view(root, group, query.get("q", "")), "text/html")
                 if url.path.startswith("/profile/"):
                     return self.send(profile_view(root, url.path[len("/profile/"):], query, number), "text/html")
                 with ExitStack() as stack:

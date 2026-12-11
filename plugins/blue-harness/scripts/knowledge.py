@@ -1,4 +1,4 @@
-"""Project-scoped, evidence-linked lessons from local runs."""
+"""프로젝트별 안티패턴과 검증 근거를 저장하고 채택한 항목을 조회한다."""
 import hashlib
 import json
 

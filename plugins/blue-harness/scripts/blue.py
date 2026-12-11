@@ -1,4 +1,4 @@
-"""Blue Harness CLI. Python 3.8+, standard library only."""
+"""워크스페이스 초기화, 실행기 선택, 역할 실행과 워크플로우 명령을 처리한다."""
 import argparse
 import json
 import os
@@ -50,11 +50,7 @@ def settings(root):
 
 
 def role_definition(role):
-    source = (PLUGIN / "agents" / (role + ".md")).read_text(encoding="utf-8")
-    _, front, body = source.split("---\n", 2)
-    description = next(line[len("description: "):] for line in front.splitlines()
-                       if line.startswith("description: "))
-    return description, body.strip()
+    return rules.markdown_definition(PLUGIN / "agents" / (role + ".md"))
 
 
 def register_codex(root):

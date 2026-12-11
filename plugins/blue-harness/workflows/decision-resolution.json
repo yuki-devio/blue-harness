@@ -1,5 +1,6 @@
 {
   "name": "decision-resolution",
+  "description": "선택지와 영향을 정리하고 사용자의 결정을 받아 정책 원본과 후속 작업에 반영한다.",
   "steps": [
     {
       "id": "options",

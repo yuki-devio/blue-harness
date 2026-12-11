@@ -1,5 +1,6 @@
 {
   "name": "implementation",
+  "description": "승인된 작업을 점검하고 필요한 설계·계획을 거쳐 구현, 독립 리뷰, 품질 검증을 진행한다.",
   "steps": [
     {
       "id": "preflight",

@@ -1,4 +1,4 @@
-"""Terminal views over persisted harness events, including older local runs."""
+"""저장된 실행 이벤트를 터미널에 표시하고 작업일지를 만든다."""
 from datetime import datetime, timezone
 from functools import lru_cache, partial
 from pathlib import Path

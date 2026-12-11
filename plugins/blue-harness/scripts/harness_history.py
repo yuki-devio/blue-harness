@@ -1,4 +1,4 @@
-"""Read the local ai-dev-kit database using its project boundaries and public record fields."""
+"""로컬 하네스 DB에서 현재 프로젝트의 작업, 에이전트, MCP 기록을 읽는다."""
 from contextlib import contextmanager, closing
 from datetime import datetime
 import os

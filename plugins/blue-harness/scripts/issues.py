@@ -1,4 +1,4 @@
-"""Render project-owned issue formats and persist GitHub creation receipts."""
+"""프로젝트 양식으로 GitHub 이슈를 작성하고 생성된 번호와 링크를 기록한다."""
 import hashlib
 import json
 import re

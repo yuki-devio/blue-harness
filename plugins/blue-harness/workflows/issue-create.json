@@ -1,5 +1,6 @@
 {
   "name": "issue-create",
+  "description": "프로젝트 양식으로 이슈를 작성하고 GitHub에 등록해 번호와 링크를 돌려준다.",
   "steps": [
     {
       "id": "issue-draft",

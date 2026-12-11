@@ -1,4 +1,4 @@
-"""Resolve the active project's instructions and output contract for an agent."""
+"""프로젝트 지침과 결과 양식을 역할·스킬·단계별로 적용한다."""
 import fcntl
 import json
 import os
@@ -12,6 +12,14 @@ RULE_KEYS = {"instructions", "instruction_files", "template", "template_file", "
 PLUGIN = Path(__file__).resolve().parents[1]
 SKILLS = sorted(p.parent.name for p in (PLUGIN / "skills").glob("*/SKILL.md"))
 ROLES = sorted(p.stem for p in (PLUGIN / "agents").glob("*.md"))
+
+
+def markdown_definition(path):
+    source = path.read_text(encoding="utf-8")
+    _, front, body = source.split("---\n", 2)
+    description = next(line[len("description: "):] for line in front.splitlines()
+                       if line.startswith("description: "))
+    return description, body.strip()
 
 
 def read(project):

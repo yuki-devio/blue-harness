@@ -1,4 +1,4 @@
-"""Collect workspace conventions and their scopes without executing project code."""
+"""워크스페이스의 지침, 훅, 이슈 규칙과 적용 범위를 조사한다."""
 from datetime import datetime, timezone
 import json
 import os

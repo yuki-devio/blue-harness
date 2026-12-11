@@ -1,4 +1,4 @@
-// Keep the monitor on the same snapshot while the user chooses a run.
+// 오케스트레이션 화면의 실행 선택과 자동 새로고침을 조정한다.
 const picker = document.querySelector(".run-picker");
 const interval = Number(document.currentScript.dataset.refresh) * 1000;
 let timer;

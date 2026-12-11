@@ -1,5 +1,6 @@
 {
   "name": "feature-request",
+  "description": "새 기능의 요구사항과 인수 조건을 정리하고 구현 계획과 이슈 초안을 작성한다.",
   "steps": [
     {
       "id": "impact",

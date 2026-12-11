@@ -310,6 +310,8 @@ python3 "$BLUE_RUNNER" workflow cancel <실행ID> --reason '정책 변경 철회
 
 ### 구성요소
 
+대시보드의 **시스템 → 하네스 구성요소** 메뉴에서 설치된 플러그인의 에이전트, 스킬, 워크플로우, 훅, 스크립트를 이름과 설명으로 검색할 수 있다. 워크플로우의 **단계 보기**를 펼치면 포함된 하위 흐름까지 실행 순서대로 담당 에이전트와 스킬을 확인할 수 있다.
+
 업무 역할은 router, specification, architect, planner, preflight, bug-analysis, developer, reviewer, qa이며, 정책 원본 편집 전용 policy와 기존 단일 역할 implementer도 제공한다. 역할별 CLI는 `.blue-harness.json`의 agents에 지정한다. 워크플로우 정의는 [workflows](plugins/blue-harness/workflows), 역할 원본은 [agents](plugins/blue-harness/agents), 단계별 절차와 호출 진입점은 [skills](plugins/blue-harness/skills)에 있다. 공유 대화에서 설명한 역할과 단계 경계를 적용했다. 배포에는 Python 표준 라이브러리가 바로 읽을 수 있는 JSON 워크플로우를 사용한다.
 
 ## 프로젝트별 실행기

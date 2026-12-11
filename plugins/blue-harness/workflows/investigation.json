@@ -1,5 +1,6 @@
 {
   "name": "investigation",
+  "description": "문제의 재현 조건과 원인을 조사해 확인된 사실과 다음 검증 방법을 보고한다.",
   "steps": [
     {
       "id": "diagnose",
