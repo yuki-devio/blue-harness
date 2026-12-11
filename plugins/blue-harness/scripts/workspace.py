@@ -335,6 +335,15 @@ def initialize(root, github=False):
         raise ValueError(f"상태 파일이 심볼릭 링크입니다: {path}")
     old = read_object(path) if path.exists() else {}
     index["inventory"] = inventory.scan(root, index, config, github, old.get("inventory", {}).get("github", {}))
+    # Full init may supply Korean summaries for project-specific terminology.
+    # Retain them only while the source record (including its description) is unchanged.
+    fields = ("project", "kind", "scope", "path", "summary")
+    translations = {tuple(row.get(k) for k in fields): row["korean"] for row in old.get("inventory", {}).get("records", [])
+                    if isinstance(row.get("korean"), dict)}
+    for row in index["inventory"]["records"]:
+        translation = translations.get(tuple(row.get(k) for k in fields))
+        if translation:
+            row["korean"] = {k: v for k, v in translation.items() if k in {"name", "description"} and isinstance(v, str)}
     data = json.dumps(index, ensure_ascii=False, indent=2) + "\n"
     file = tempfile.NamedTemporaryFile(mode="w", dir=directory, prefix=".workspace-index-",
                                        suffix=".tmp", delete=False, encoding="utf-8")

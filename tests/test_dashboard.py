@@ -205,6 +205,7 @@ class DashboardTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve()
             for path, text in {"AGENTS.md": "공통 작업 규칙", "app/ui/CLAUDE.md": "화면 검증 규칙",
+                               "app/.claude/agents/reviewer.md": "---\nname: reviewer\ndescription: 변경분을 검토한다.\n---",
                                "app/api/rules.md": "서버 검증 규칙", "app/.github/ISSUE_TEMPLATE/bug.yml": "name: 오류",
                                "app/.claude/settings.json": '{"hooks":{"PreToolUse":[{"matcher":"Edit"}]},"env":{"secret":"private-value"}}'}.items():
                 target = root / path
@@ -218,11 +219,44 @@ class DashboardTest(unittest.TestCase):
             self.assertNotIn('href="/profile/policies"', view)
             self.assertIn('href="/profile/issues"', view)
             hooks = dashboard.profile_view(root, "hooks", {}, 1)
+            self.assertNotIn('href="/profile/projects"', view)
+            self.assertNotIn('href="/profile/documents"', view)
+            self.assertIn("도구 호출 전 훅", hooks)
+            self.assertIn("적용 대상: Edit", hooks)
             self.assertIn("PreToolUse", hooks)
+            agents = dashboard.profile_view(root, "agents", {"q": "리뷰 에이전트"}, 1)
+            self.assertIn("변경분을 검토한다.", agents)
+            self.assertIn("reviewer.md", agents)
             self.assertNotIn("private-value", hooks)
             (root / "app/ui/CLAUDE.md").unlink()
             workspace.initialize(root)
             self.assertNotIn("화면 검증 규칙", dashboard.profile_view(root, "guides", {}, 1))
+
+    def test_cached_github_label_translations_follow_the_source(self):
+        from unittest.mock import patch
+        with patch.object(sys, "path", [str(CLI.parent), *sys.path]), tempfile.TemporaryDirectory() as folder:
+            import dashboard
+            import workspace
+            root = Path(folder).resolve()
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            subprocess.run(["git", "remote", "add", "origin", "https://github.com/example/app.git"], cwd=root, check=True)
+            snapshot = {"labels": {"items": [{"name": "bug", "description": "Something isn't working"},
+                                             {"name": "triage-x", "description": "Needs owner"}]}}
+            with patch("inventory.fetch_github", return_value=snapshot):
+                index = workspace.initialize(root, github=True)
+            entry = next(r for r in index["inventory"]["records"] if r["path"] == "triage-x")
+            entry["korean"] = {"name": "담당 배정", "description": "담당자를 정할 때 붙입니다."}
+            index_path = root / ".blue-harness/workspace.json"
+            index_path.write_text(json.dumps(index))
+            workspace.initialize(root)
+            view = dashboard.profile_view(root, "issues", {"q": "버그"}, 1)
+            self.assertIn("기대한 대로", view)
+            self.assertNotIn("triage-x", view)
+            self.assertIn("담당자를 정할 때", dashboard.profile_view(root, "issues", {"q": "담당 배정"}, 1))
+            snapshot["labels"]["items"][1]["description"] = "새 용도"
+            with patch("inventory.fetch_github", return_value=snapshot):
+                workspace.initialize(root, github=True)
+            self.assertNotIn("담당 배정", dashboard.profile_view(root, "issues", {}, 1))
 
     def test_local_harness_scope_mcp_liveness_and_worker_logs(self):
         with tempfile.TemporaryDirectory() as folder:

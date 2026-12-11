@@ -14,24 +14,38 @@ GIT_HOOKS = {"pre-commit", "commit-msg", "prepare-commit-msg", "post-commit", "p
              "pre-rebase", "post-merge", "post-rewrite", "pre-merge-commit", "applypatch-msg", "pre-applypatch"}
 
 
+def hook_details(path):
+    try:
+        with path.open("rb") as stream:
+            hooks = json.loads(stream.read(1024 * 1024)).get("hooks", {})
+        details = []
+        for event, groups in hooks.items():
+            if not isinstance(groups, list):
+                continue
+            matchers = set()
+            purposes = []
+            for group in groups:
+                if not isinstance(group, dict):
+                    continue
+                if isinstance(group.get("matcher"), str):
+                    matchers.add(group["matcher"])
+                for handler in group.get("hooks", []):
+                    command = handler.get("command") if isinstance(handler, dict) else None
+                    if command == 'cat "$CLAUDE_PLUGIN_ROOT/AGENTS.md"':
+                        purposes.append("프로젝트에서 따를 공통 개발 지침을 세션에 전달합니다.")
+                    elif command == 'python3 "$CLAUDE_PLUGIN_ROOT/scripts/worker_hook.py"':
+                        purposes.append("해당 활동을 워커의 실행 이력에 기록합니다.")
+            details.append(dict(event=event, count=len(groups), matchers=sorted(matchers),
+                                purpose=" ".join(dict.fromkeys(purposes))))
+        return details
+    except (ValueError, AttributeError, TypeError):
+        return None
+
+
 def describe(path, kind):
     with path.open("rb") as f:
         value = f.read(32768).decode("utf-8", "replace")
     lines = value.splitlines()
-    if kind == "훅 설정":
-        try:
-            hooks = json.loads(value).get("hooks", {})
-            if not isinstance(hooks, dict):
-                raise ValueError()
-            events = []
-            for event, handlers in hooks.items():
-                if not isinstance(handlers, list):
-                    continue
-                matchers = sorted({h["matcher"] for h in handlers if isinstance(h, dict) and isinstance(h.get("matcher"), str)})
-                events.append(f"{event} ({len(handlers)}개)" + (" · 대상 " + ", ".join(matchers) if matchers else ""))
-            return " / ".join(events)
-        except (ValueError, AttributeError):
-            return "설정 형식 확인 필요"
     if kind in {"이슈 설정", "하네스 규칙"}:
         try:
             obj = json.loads(value)
@@ -82,11 +96,18 @@ def scan(root, index, config, refresh, cached):
         if path.is_symlink() or not path.is_file() or path.resolve() != path:
             return
         owner = workspace.owner_of(scope, boundaries) or root
-        info = describe(path, kind) if summary is None else summary
-        if kind == "훅 설정" and not info:
-            return
+        extra = {}
+        if kind == "훅 설정":
+            events = hook_details(path)
+            if events == []:
+                return
+            info = "설정 형식 확인 필요" if events is None else " / ".join(e["event"] for e in events)
+            extra["hook_events"] = events or []
+        else:
+            info = describe(path, kind) if summary is None else summary
         records.append(dict(group=group, kind=kind, project=owner.relative_to(root).as_posix(),
-                            scope=scope.relative_to(root).as_posix(), path=path.relative_to(root).as_posix(), summary=info))
+                            scope=scope.relative_to(root).as_posix(), path=path.relative_to(root).as_posix(),
+                            summary=info, **extra))
 
     for parent, dirs, files in os.walk(root):
         folder = Path(parent)

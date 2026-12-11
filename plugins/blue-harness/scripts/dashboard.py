@@ -18,6 +18,7 @@ import activity
 import workspace
 import harness_history
 import monitor
+import profile_korean
 import workers
 import rules
 import workflow
@@ -72,9 +73,10 @@ ICONS = {
 
 
 PROFILE_MENUS = {
-    "projects": "프로젝트 목록", "guides": "폴더 지침·규칙", "agents": "에이전트·스킬 정의", "hooks": "프로젝트 훅",
-    "issues": "GitHub 이슈·라벨", "policies": "정책 원본·후보", "documents": "팀 문서", "automation": "CI·PR 규칙"
+    "guides": "폴더 지침·규칙", "agents": "에이전트·스킬 정의", "hooks": "프로젝트 훅",
+    "issues": "GitHub 이슈·라벨", "automation": "CI·PR 규칙"
 }
+PROFILE_TITLES = {**PROFILE_MENUS, "projects": "프로젝트 목록", "policies": "정책 원본·후보", "documents": "팀 문서"}
 
 
 @lru_cache(maxsize=4)
@@ -195,29 +197,45 @@ def profile_view(root, group, query, number):
                    and (scope == Path(r["scope"]) or Path(r["scope"]) in scope.parents)]
     scope_field = ('<label>적용 폴더<input name="scope" placeholder="워크스페이스 상대 경로" value="'
                    + esc(scope_input) + '"></label>') if group == "guides" else ""
+    localized = group in {"agents", "hooks", "issues"}
+    if localized:
+        records = [row for record in records for row in profile_korean.display_rows(record)]
     records = [r for r in records if (not query.get("project") or r["project"] == query["project"])
-               and any(needle in str(v).casefold() for v in r.values())]
+               and any(needle in str(r.get(k, "")).casefold() for k in
+                       ("kind", "project", "path", "scope", "title", "explanation", "source", "summary"))]
     path = "/profile/" + group
     options = ['<option value="">전체 프로젝트</option>'] + [
         '<option value="' + esc(k) + '"' + (' selected' if query.get("project") == k else '') + '>' + esc(k) + '</option>' for k in projects]
-    body = heading(PROFILE_MENUS[group]) + ('<form class="filters"><label>프로젝트<select name="project">'
+    body = heading(PROFILE_TITLES[group]) + ('<form class="filters"><label>프로젝트<select name="project">'
             + "".join(options) + '</select></label>' + scope_field + '<label>경로·내용 검색<input type="search" name="q" value="'
             + esc(query.get("q", "")) + '"></label><button>조회</button></form>')
     offset = (number-1)*PAGE_SIZE
-    rows = [[esc(r["project"]), esc(r["kind"]), esc(r["path"]), esc(r["scope"]), log_text(r["summary"])]
-            for r in records[offset:offset+PAGE_SIZE]]
-    body += f'<h2>조회 결과 <em>{len(records)}건</em></h2><section class="panel">' + table(
-        ["프로젝트", "종류", "출처·항목", "범위·저장소" if group != "projects" else "기술", "요약"], rows, "검색 결과가 없습니다.")
-    return page(root, PROFILE_MENUS[group], body + pager(path, query, number, offset+PAGE_SIZE<len(records))+"</section>", path)
+    visible = records[offset:offset+PAGE_SIZE]
+    if localized:
+        headers = ["이름", "종류", "설명", "프로젝트", "범위·저장소"]
+        rows = []
+        for r in visible:
+            source = r.get("source", r["path"])
+            name = "<strong>" + esc(r["title"]) + "</strong>"
+            if source != r["title"]:
+                name += "<small>" + esc(source) + "</small>"
+            rows.append([name, esc(r["kind"]), log_text(r["explanation"]), esc(r["project"]), esc(r["scope"])])
+    else:
+        headers = ["프로젝트", "종류", "출처·항목", "범위·저장소" if group != "projects" else "기술", "요약"]
+        rows = [[esc(r["project"]), esc(r["kind"]), esc(r["path"]), esc(r["scope"]), log_text(r["summary"])] for r in visible]
+    body += f'<h2>조회 결과 <em>{len(records)}건</em></h2><section class="panel profile-results">' + table(
+        headers, rows, "검색 결과가 없습니다.")
+    return page(root, PROFILE_TITLES[group], body + pager(path, query, number, offset+PAGE_SIZE<len(records))+"</section>", path)
 
 
 def page(root, title, body, section="/history", refresh=False):
     nav = []
     groups = {r["group"] for r in profile_rows(root)}
     menus = list(NAV)
-    menus[3:3] = [("/profile/"+key, value, "history") for key,value in PROFILE_MENUS.items() if key in groups]
+    profile_menus = [("/profile/"+key, value, "history") for key,value in PROFILE_MENUS.items() if key in groups]
+    menus[3:3] = profile_menus
     for path, label, icon in menus:
-        if path == "/profile/projects":
+        if profile_menus and path == profile_menus[0][0]:
             nav.append('<span class="nav-group">프로젝트 구성</span>')
         if path in {"/active", "/mcp"}:
             group = "워크스페이스" if path == "/active" else "시스템"

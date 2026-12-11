@@ -234,3 +234,5 @@ aside { overflow-y: auto; }
 .panel .catalog-detail summary { padding: 0; color: var(--blue); white-space: nowrap; }
 .catalog-detail ol { margin: 8px 0; padding-left: 20px; }
 .catalog-detail li + li { margin-top: 6px; }
+
+.profile-results td:first-child { white-space: normal; overflow-wrap: anywhere; }
