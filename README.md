@@ -216,15 +216,25 @@ python3 "$BLUE_RUNNER" dashboard --workspace "/path/to/workspace" --port 0
 
 | 메뉴 | 확인할 내용 |
 | --- | --- |
-| 오케스트레이션 (첫 화면) | 현재 작업을 선택해 조정자·워커 배정 그래프, 에이전트별 최근 보고 상태·스킬·실행기, 대기열과 로컬 작업의 배정 예정 단계를 본다. 15초 자동 갱신은 화면에서 끌 수 있다. |
-| 작업 이력 | 작업명 한 줄을 클릭해 요청 원문과 실행 상세, Markdown 작업일지를 확인한다. 원문 키워드·실행 ID 검색과 상태·출처 필터를 지원한다. |
+| 오케스트레이션 (첫 화면) | 로컬 작업은 실제 단계 실행 순서, 각 시도의 시작·종료 시각과 검토 대상을 표시한다. 배정 관계를 펼치면 어느 조정자가 워커를 배정했는지 확인할 수 있다. Orca 작업은 보고된 Dispatch 관계로 표시한다. 15초 자동 갱신은 화면에서 끌 수 있다. |
+| 작업 이력 | 작업명 한 줄을 클릭해 요청 원문과 실행 상세, Markdown 작업일지를 확인한다. 검색 기준은 통합 검색, 담당 이슈, 연결 이슈, 작업명 중에서 선택한다. 통합 검색은 원문·실행 ID도 찾는다. `3`, `#3`, `owner/repo#3`, GitHub 이슈 URL은 표의 **담당 이슈**와 정확히 일치하는 작업을 찾는다. 담당 이슈는 실행에 연결한 이슈이며, 이슈 생성 작업에서는 발행 결과를 사용한다. 연결 정보가 없는 기록은 `—`로 표시한다. 상태·출처 필터를 함께 적용할 수 있다. |
 | 에이전트 로그 | 역할, 스킬, 실행기, 워커 종류, 브랜치, 도구 호출과 실행별 상세. 출처를 바꾸면 로컬 하네스의 에이전트 기록을 조회한다. |
 | MCP 연결 | 로컬 하네스 클라이언트의 생존 신호·최근 호출 시각, 워커가 관측한 서버·도구 사용 이력. |
 | 데이터 원본 | 실제 SQLite 경로, 조회 상태, 현재 폴더 아래 등록된 하네스 프로젝트. |
 
 Blue Harness 기록은 워크스페이스의 `.blue-harness/runtime/workflows.sqlite3`에서 읽는다. 로컬 `harness`(ai-dev-kit)가 설치된 컴퓨터에서는 `$HARNESS_HOME/harness.sqlite`도 읽는다. 기본 위치는 `~/.local/state/ai-dev-kit/harness.sqlite`다. 두 DB 모두 읽기 전용으로 열며 현재 워크스페이스 및 하위 등록 프로젝트로 범위를 제한한다. 다른 워크스페이스의 기록은 `--workspace`로 해당 폴더를 지정해 조회한다.
 
+이슈 간 관계는 워크스페이스에 한 번 등록하면 같은 담당 이슈의 기존·신규 실행에 함께 적용된다. `python3 "$BLUE_RUNNER" workflow issue-link <상위 이슈 URL> subissue <하위 이슈 URL>`로 부모·자식을, `related`로 양방향 관련 이슈를 기록한다. 같은 명령에 `--remove`를 붙이면 관계를 해제한다. 연결 이슈 검색은 등록한 직접 관계를 양방향으로 조회한다. 관계는 로컬 SQLite에 저장한다.
+
+실행 중 에이전트 카드는 워크스페이스 전체의 실행 중 워커와 선택한 실행의 워커 수를 함께 표시한다. 로컬 단계가 차단됐거나 결정을 기다리거나 수정을 요청했으면 단계 실행 순서와 에이전트 현황에서 사유를 확인한다. 재개한 단계에서는 기록된 재개 근거를 펼칠 수 있다.
+
 MCP 클라이언트는 종료되지 않았고 최근 45초 안에 생존 신호를 보낸 연결을 표시한다. Blue Harness 도구 호출 이력은 호스트의 관찰 훅에서 받은 호출 요청이다. 호출 인자와 반환 본문은 저장하지 않는다. 작업 이력에서 작업명을 누르면 실제 배정·정책 변경·인계 트리, 이슈 링크 및 단계별 검증 결과를 볼 수 있다. SQLite 없이 보관한 Markdown 작업일지도 열 수 있다.
+
+프로젝트 구성 메뉴는 init 스냅샷에서 실제 발견한 지침·훅·에이전트·이슈 양식·CI·정책 후보·등록 문서만 표시한다. 폴더 지침은 ‘적용 폴더’에 상대 경로를 입력해 상위 폴더부터 해당 폴더까지 좁힐 수 있다. 조건부 규칙은 파일에 지정된 매칭 조건도 확인한다. 전체 init은 GitHub CLI로 원본 저장소의 라벨과 최근 이슈 30건을 읽으며, `init --scan-only --github`로 같은 조회를 갱신한다. 오프라인 스캔은 마지막 조회 자료와 시각을 보존한다.
+
+구현 전 점검은 기존 계약과 설계·계획의 공백을 확인한다. 설계가 필요하면 architect가 API·상태 전이·실패 경로를 설계하고 planner가 검증 가능한 구현 스텝을 정리한다. 설계가 충분하면 계획만 작성하거나 바로 구현할 수 있다. 로컬 구현 계획은 실행 상세와 작업일지에 표시한다. 팀의 정책·기획 원본은 소유 프로젝트에서 변경하고, 팀 공유 요청은 그 저장소의 GitHub 이슈·PR 절차로 인계한다.
+
+원인 분석·리뷰·QA의 검증된 사례는 프로젝트별 안티패턴 후보로 저장한다. `workflow knowledge list --project <경로>`에서 근거를 대조하고, `workflow knowledge accept <기록 ID> --project <경로>`로 채택하면 같은 프로젝트의 후속 워커가 예방 검사를 참고한다.
 
 ## 독립 이슈 병렬 작업과 공용 QA
 
@@ -283,7 +293,7 @@ python3 "$BLUE_RUNNER" workflow resume <실행ID> --answer '대표만 허용하�
 python3 "$BLUE_RUNNER" workflow cancel <실행ID> --reason '정책 변경 철회'
 ```
 
-실행 상태·결정·단계별 근거는 해당 워크스페이스의 `.blue-harness/runtime/workflows.sqlite3`에 저장한다. 모델 응답 오류나 검사 차단은 원인을 확인한 후 같은 ID로 재개한다. 리뷰와 QA의 재작업은 최대 세 번 자동으로 돌아가며, QA 통과에는 실행 근거가 필요하다. 실행 중 프로세스가 종료되면 status에서 중단 상태를 확인하고 실제 변경과 남은 프로세스를 확인한 뒤 재개한다. ID를 준 기본 watch는 로컬 실행이 종료·대기하면 끝난다. --follow는 계속 관찰한다. Orca로 지시한 작업의 진행은 Orca에서 본다. orca-workflow 코디네이터는 확인한 Dispatch 전환을 `workflow announce`로 전달해 같은 터미널 표시와 선택적 macOS 알림을 사용한다. 알림 명령은 워커를 실행하거나 Orca 상태를 변경하지 않는다.
+실행 상태·결정·단계별 근거는 해당 워크스페이스의 `.blue-harness/runtime/workflows.sqlite3`에 저장한다. 모델 응답 오류나 검사 차단은 원인을 확인한 후 같은 ID로 재개한다. 리뷰와 QA의 재작업은 최대 세 번 자동으로 돌아간다. 한도에 도달하거나 제품 결정을 기다리면 질문을 만든다. **질문 전달 대기**는 질문 생성, **사람 승인 요청**은 실제 터미널 입력 대기 또는 호스트의 질문 표시 확인을 뜻한다. 조정자는 요청 후 사용자가 답할 때까지 기다리고, 그 답을 같은 실행의 `resume --approve --answer`로 기록한다. QA 통과에는 실행 근거가 필요하다. 실행 중 프로세스가 종료되면 status에서 중단 상태를 확인하고 실제 변경과 남은 프로세스를 확인한 뒤 재개한다. ID를 준 기본 watch는 로컬 실행이 종료·대기하면 끝난다. --follow는 계속 관찰한다. Orca로 지시한 작업의 진행은 Orca에서 본다. orca-workflow 코디네이터는 확인한 Dispatch 전환을 `workflow announce`로 전달해 같은 터미널 표시와 선택적 macOS 알림을 사용한다. 알림 명령은 워커를 실행하거나 Orca 상태를 변경하지 않는다.
 
 | 워크플로우 | 로컬 실행 단계 |
 | --- | --- |
@@ -300,7 +310,7 @@ python3 "$BLUE_RUNNER" workflow cancel <실행ID> --reason '정책 변경 철회
 
 ### 구성요소
 
-업무 역할은 router, specification, architect, planner, preflight, developer, reviewer, qa이며, 정책 원본 편집 전용 policy와 기존 단일 역할 implementer도 제공한다. 역할별 CLI는 `.blue-harness.json`의 agents에 지정한다. 워크플로우 정의는 [workflows](plugins/blue-harness/workflows), 역할 원본은 [agents](plugins/blue-harness/agents), 단계별 절차와 호출 진입점은 [skills](plugins/blue-harness/skills)에 있다. 공유 대화에서 설명한 역할과 단계 경계를 적용했다. 배포에는 Python 표준 라이브러리가 바로 읽을 수 있는 JSON 워크플로우를 사용한다.
+업무 역할은 router, specification, architect, planner, preflight, bug-analysis, developer, reviewer, qa이며, 정책 원본 편집 전용 policy와 기존 단일 역할 implementer도 제공한다. 역할별 CLI는 `.blue-harness.json`의 agents에 지정한다. 워크플로우 정의는 [workflows](plugins/blue-harness/workflows), 역할 원본은 [agents](plugins/blue-harness/agents), 단계별 절차와 호출 진입점은 [skills](plugins/blue-harness/skills)에 있다. 공유 대화에서 설명한 역할과 단계 경계를 적용했다. 배포에는 Python 표준 라이브러리가 바로 읽을 수 있는 JSON 워크플로우를 사용한다.
 
 ## 프로젝트별 실행기
 
@@ -340,4 +350,4 @@ python3 "$BLUE_RUNNER" run reviewer --runtime codex --task 'HEAD와 작업 트�
 
 ## 검증
 
-`python3 -m unittest discover -s tests`는 임시 Git 프로젝트에서 실행기 선택, 실제 자식 프로세스로의 인자·입력 전달, 실패 전파, 에이전트 등록 시 충돌 보존을 검사한다. 워크플로우 8개의 분기·재개·검토 및 QA, 단계 관찰, Orca 워커 지침 생성도 검증한다. 테스트에서는 모델과 macOS 알림 발송기를 로컬 대역으로 대체한다. 매니페스트는 `claude plugin validate --strict .` 및 `claude plugin validate --strict plugins/blue-harness`로 검사한다.
+`python3 -m unittest discover -s tests`는 임시 Git 프로젝트에서 실행기 선택, 실제 자식 프로세스로의 인자·입력 전달, 실패 전파, 에이전트 등록 시 충돌 보존을 검사한다. 워크플로우 9개의 분기·재개·검토 및 QA, 단계 관찰, Orca 워커 지침 생성도 검증한다. 테스트에서는 모델과 macOS 알림 발송기를 로컬 대역으로 대체한다. 매니페스트는 `claude plugin validate --strict .` 및 `claude plugin validate --strict plugins/blue-harness`로 검사한다.

@@ -20,10 +20,10 @@ COORDINATOR = "@coordinator "
 AGENTS = {
     "router": "업무 분류", "specification": "기획·명세", "policy": "정책 원본 편집",
     "architect": "기술 설계", "planner": "작업 계획", "preflight": "구현 전 점검",
-    "developer": "개발", "implementer": "단일 작업 구현", "reviewer": "리뷰", "qa": "품질 검증",
+    "bug-analysis": "버그 분석", "developer": "개발", "implementer": "단일 작업 구현", "reviewer": "리뷰", "qa": "품질 검증",
 }
 SKILLS = {
-    "impact-analysis": "영향 분석", "decision-request": "사용자 결정 요청", "policy-change": "정책 편집",
+    "root-cause-analysis": "원인 분석", "impact-analysis": "영향 분석", "decision-request": "사용자 결정 요청", "policy-change": "정책 편집",
     "documentation-update": "관련 문서 갱신", "plan-generation": "작업 계획 작성",
     "issue-management": "이슈 작성·등록", "implement-step": "작업 단위 구현", "code-review": "변경분 리뷰",
     "orchestrate": "세션 조정", "pr-review": "GitHub PR 리뷰", "qa-testing": "인수 조건 검증", "init": "워크스페이스 초기화", "setup": "실행기 설정",
@@ -33,17 +33,18 @@ SKILLS = {
 WORKFLOWS = {
     "auto": "업무 자동 분류", "issue-create": "GitHub 이슈 등록", "feature-request": "신규 기능 기획",
     "policy-change": "정책 변경", "technical-change": "기술 설계 변경", "implementation": "구현",
-    "bug-fix": "버그 수정", "decision-resolution": "사용자 결정 반영", "recovery": "중단 작업 복구",
+    "investigation": "원인 조사", "bug-fix": "버그 수정", "decision-resolution": "사용자 결정 반영", "recovery": "중단 작업 복구",
 }
 STEPS = {
+    "implementation-design": "API·로직 설계", "implementation-plan": "구현 계획 작성",
     "policy-handoff": "정책 반영 후 구현 복귀", "impact": "영향 분석", "route": "요청 분류", "policy": "정책 원본 편집", "design": "기술 설계",
     "acceptance": "인수 조건 갱신", "plan": "작업 계획", "review": "변경분 리뷰",
     "issue-draft": "이슈 초안 작성", "issue-publish": "GitHub 이슈 게시", "reproduce": "버그 재현",
     "decision": "사용자 결정", "options": "선택지 정리", "implement": "구현", "inspect": "복구 점검",
-    "preflight": "구현 전 점검", "qa": "품질 검증", "requirements": "요구사항 작성", "resume-plan": "재개 계획",
+    "diagnose": "원인 조사", "preflight": "구현 전 점검", "qa": "품질 검증", "requirements": "요구사항 작성", "resume-plan": "재개 계획",
 }
 RUNTIMES = {"claude": "Claude Code", "codex": "Codex"}
-ORCA_EVENTS = {"started": "시작", "waiting": "대기", "completed": "완료", "failed": "실패"}
+ORCA_EVENTS = {"approval_required": "사람 승인 요청", "auto_rework": "자동 재작업", "started": "시작", "waiting": "대기", "completed": "완료", "failed": "실패"}
 
 
 @lru_cache(maxsize=None)
@@ -210,7 +211,7 @@ def timeline_entry(line):
         role = AGENTS.get(data.get("role"), data.get("role") or "코디네이터")
         role = role + " 에이전트" if data.get("role") else role
         phase = STEPS.get(data.get("step"), data.get("step"))
-        fields = [stamp, role, phase, data["state"]] if phase else [stamp, role, data["state"]]
+        fields = [stamp, role, *([phase] if phase else []), workers.state_label(data["state"])]
         if data.get("skill"):
             fields.append(SKILLS.get(data["skill"], data["skill"]) + " 스킬")
         if data.get("detail"):
@@ -303,7 +304,7 @@ def execution_tree(run_id, run, events):
             assignments[key] = item
         item = assignments[key]
         detail = data.get("detail", "")
-        item["notes"].append(state + (" · " + detail if detail else ""))
+        item["notes"].append(workers.state_label(state) + (" · " + detail if detail else ""))
         if data.get("issue_url"):
             remember_links(data["issue_url"])
             label = links.get(data["issue_url"].rstrip("/"))
@@ -379,6 +380,37 @@ def write_structure(write, run_id, run, events):
             write(f"- [{label}]({url})")
 
 
+def needs_approval(run):
+    if not run or run.get("state") != "waiting":
+        return False
+    # Older coordinators paused on rework escalation without setting the approval flag.
+    history = run.get("history") or []
+    return bool(run.get("approval") or (history and history[-1].get("status") == "rework"))
+
+
+def approval_prompt(run):
+    """Describe an approval actually requested by the producing coordinator."""
+    if not run or run.get("state") != "waiting" or not run.get("approval"):
+        return ""
+    history = run.get("history") or []
+    last = history[-1] if history else {}
+    if last.get("status") == "rework":
+        return "재작업 확인이 필요합니다. A. 수정 근거를 입력하고 같은 단계를 재검토  B. 실행 취소"
+    source = last.get("question") or last.get("reason") or run.get("reason") or "진행할 결정을 알려주세요."
+    options = last.get("options") or []
+    return source + "".join(f"  {chr(65+i)}. {value}" for i, value in enumerate(options))
+
+
+def waiting_label(run):
+    if not run or run.get("state") != "waiting":
+        return None
+    if run.get("approval"):
+        return "approval_required" if run.get("question_shown") else "question_pending"
+    if needs_approval(run):
+        return "rework_check"
+    return None
+
+
 def write_journal(run_id, run, events, stream, compact):
     write = partial(print, file=stream or sys.stdout)
     write(f"# Blue Harness 작업일지 · {run_id}")
@@ -386,8 +418,14 @@ def write_journal(run_id, run, events, stream, compact):
         parent = run.get("policy_return") or run
         write(f"\n워크플로우 `{WORKFLOWS.get(run['workflow'], run['workflow'])}` · 상태 `{run['state']}`")
         write("\n## 요청\n\n" + parent["task"])
+        if run.get("implementation_plan"):
+            write("\n## 로컬 구현 계획")
+            for n, step in enumerate(run["implementation_plan"], 1):
+                write(f"{n}. {step['task']} · 검증: {step['verify']}")
         if run.get("work_issue"):
             write("\n작업 이슈 · " + run["work_issue"])
+        if approval_prompt(run):
+            write("\n" + ("사람 승인 요청" if run.get("question_shown") else "질문 전달 대기") + " · " + approval_prompt(run))
         if run.get("reason"):
             write("\n현재 상태의 사유 · " + run["reason"])
         for policy in run.get("applied_policies", []):

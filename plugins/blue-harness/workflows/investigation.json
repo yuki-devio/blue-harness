@@ -1,0 +1,12 @@
+{
+  "name": "investigation",
+  "steps": [
+    {
+      "id": "diagnose",
+      "agent": "bug-analysis",
+      "skill": "root-cause-analysis",
+      "readonly": true,
+      "task": "증상 또는 CI 실패의 최초 불일치와 근거를 조사한다. 확인한 사실, 남은 가설, 다음 검증 방법을 보고하고 조사를 마친다."
+    }
+  ]
+}

@@ -184,12 +184,16 @@ def command(args, project, root):
             if revision(project, endpoint) != (base, head):
                 raise ValueError("리뷰 중 PR의 base 또는 head가 변경됐습니다. 최신 diff로 다시 실행하세요.")
             if existing and (not summary_mode or existing["body"] == body):
-                print(existing["html_url"])
-                return
-            method = "POST"
-            if existing:
-                method, destination = "PATCH", f"{repo}/issues/comments/{existing['id']}"
-            response = issues.api(project, destination, "-X", method, "--input", "-", payload=payload)
-            print(json.loads(response)["html_url"])
+                receipt_url = existing["html_url"]
+            else:
+                method = "POST"
+                if existing:
+                    method, destination = "PATCH", f"{repo}/issues/comments/{existing['id']}"
+                response = issues.api(project, destination, "-X", method, "--input", "-", payload=payload)
+                receipt_url = json.loads(response)["html_url"]
+            if run_id:
+                workflow.record_receipt(db, root, run_id, "pr-review", "pr:" + head + ":" + receipt_url,
+                                        f"GitHub PR 공유 · {args.url} · 게시 기록 {receipt_url}")
+            print(receipt_url)
     finally:
         db.close()

@@ -165,6 +165,11 @@ def linked_issue(url):
     return f"repos/{match[1]}/issues/{match[2]}"
 
 
+def issue_key(url):
+    _, owner, repo, _, number = linked_issue(url).lower().split("/")
+    return f"{owner}/{repo}#{number}"
+
+
 def comment_decision(project, url, key, body):
     endpoint = linked_issue(url)
     if "pull_request" in json.loads(api(project, endpoint)):

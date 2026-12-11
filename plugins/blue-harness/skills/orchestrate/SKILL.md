@@ -10,3 +10,11 @@ description: Blue Harness 세션에서 새 요청, 기존 실행의 후속 지�
 사용자가 Orca를 지정했거나 현재 Orca Run에서 조정 중이면 설치된 orchestration 스킬과 orca-workflow를 사용한다. 실제 Run·Task·Dispatch 관계로 단계를 연결한다. 구현을 막는 정책 결정은 원래 Run에 기록하고 정책 영향 분석·원본 수정·관련 명세·리뷰, 연결된 기존 이슈의 결정 댓글, 개발 에이전트 재작업·코드 리뷰·QA 순서로 배정한다. 정책·이슈 단계가 실패하면 그 단계에서 이어 간다.
 
 로컬에서는 기존 작업 이슈를 `workflow start ... --issue-url <확인한 이슈 URL>`로 연결한다. 정책 변경 승인에는 같은 ID에 `workflow resume <ID> --approve --policy-change --topic <등록 키> --answer <승인된 결정>`을 호출한다. 이슈를 나중에 확인했으면 같은 resume에 --issue-url을 전달한다. 단순 구현 선택은 --policy-change 없이 기존 대기 단계로 전달한다. 모호한 새 정책·소유 원본은 사용자 결정으로 남긴다.
+
+사용자가 두 이슈의 관계를 알려주거나 이슈 원본에서 직접 관계를 확인하면 워크스페이스에 기록한다. 상위·하위는 `workflow issue-link <상위 URL> subissue <하위 URL>`, 관련 이슈는 `workflow issue-link <URL> related <URL>`을 사용한다. 요청 본문의 단순 번호 언급만으로 관계를 추정하지 않는다.
+
+실행이 사람 승인을 기다리면 결정할 내용과 실행 ID를 사용자에게 전달한 뒤 응답을 기다린다. 사용자가 그 요청에 명시적으로 답한 경우에만 그 답을 `resume --approve --answer`에 전달한다. 이전의 포괄적인 작업 지시, 상위 세션의 직접 수정, 테스트 통과를 사람 승인으로 대신하거나 별도 실행으로 같은 작업을 계속하지 않는다.
+
+버그 또는 CI 실패의 원인 조사만 맡기면 investigation, 수정과 검증까지 맡기면 bug-fix로 연결한다. 기존 동작을 유지하는 코드 리팩터링은 보존해야 할 계약과 회귀 사례를 지정해 implementation으로, 공개 계약 설계도 바뀌면 technical-change로 연결한다. 승인된 원본과 관련 문서만 동기화하는 요청은 documentation-update로 전달한다.
+
+CLI 결과에 approval_request와 request_id가 있으면 세션에서 사용자가 볼 수 있는 질문 입력 UI로 질문·선택지를 전달한다. 호스트가 질문을 표시하고도 작업을 계속할 수 있으면 그 직후 `workflow question-shown <실행 ID> --request-id <질문 ID>`로 기록하고 응답을 기다린다. 호스트가 답변까지 동기적으로 멈추면 질문 전달 여부를 미리 기록하지 않는다. 실제 답변을 받으면 같은 ID에 `resume --request-id <질문 ID> --approve --answer "<사용자의 결정>"`을 전달한다. 에이전트의 쉘에서 사람용 가상 터미널을 열어 스스로 응답하지 않는다.

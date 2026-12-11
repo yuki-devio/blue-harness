@@ -40,8 +40,13 @@ class History:
         return self.db.execute(scope + query, {**self.params, **values}).fetchall()
 
     def tasks(self, key=None):
-        return self.select(["tasks"], """SELECT t.id,t.title,t.engine,t.stage,t.status,t.updated,p.path
-            FROM tasks t JOIN scoped p ON p.id=t.project WHERE (:key IS NULL OR t.id=:key)
+        if not {"projects", "tasks"} <= self.tables:
+            return []
+        source = "t.source" if "source" in {r[1] for r in self.db.execute("PRAGMA table_info(tasks)")} else "NULL"
+        repo = "p.repo" if "repo" in {r[1] for r in self.db.execute("PRAGMA table_info(projects)")} else "NULL"
+        return self.select(["tasks"], f"""SELECT t.id,t.title,t.engine,t.stage,t.status,t.updated,p.path,
+            {source} AS source,{repo} AS repo FROM tasks t JOIN scoped s ON s.id=t.project
+            JOIN projects p ON p.id=s.id WHERE (:key IS NULL OR t.id=:key)
             ORDER BY t.updated DESC,t.id""", key=key)
 
     def agents(self, needle, offset, limit, key=None):

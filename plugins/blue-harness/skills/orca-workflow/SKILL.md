@@ -23,8 +23,10 @@ GitHub 게시 요청은 단독이면 issue-create, 다른 흐름이면 issue-dra
 
 개발자가 인계를 따라갈 수 있게 같은 Run의 announce --message에 대기 사유, 사용자 승인 내용, 정책 수정·리뷰 결과와 개발 워커에게 넘긴 내용을 해당 시점에 기록한다. 실제로 남긴 기존 이슈 댓글이나 변경한 라벨은 `workflow issue-event orca:<Run ID> --issue-url <작업 이슈 URL>`에 --comment-id 또는 --label-event-id를 붙여 연결한다. 라벨 이벤트 ID는 해당 이슈의 GitHub events에서 작업자·시각·라벨을 대조해 선택한다. 코디네이터가 완료를 보고할 때 `workflow journal orca:<Run ID> --save`가 반환한 Markdown 경로도 전달한다.
 
-대시보드와 작업일지에 실행 관계를 남길 때는 Run을 실제로 생성·연결한 뒤 `workflow orca-run <Run ID> --event started --task <요청>`을 호출하고, 실제 Run 종료·대기 시 같은 ID로 completed·failed·waiting을 기록한다. 라우터 Dispatch를 사용했으면 `workflow announce auto --step route`로 시작과 선택 결과를 보고한다. 그 판단으로 배정한 워커에는 --parent-dispatch <라우터 Dispatch ID>를 전달한다. 정책 결정을 요청한 워커에서 분기한 경우에는 해당 워커의 Dispatch를 부모로 연결한다. 승인된 정책을 받아 구현을 다시 시작한 워커에는 --policy-decision <실제 전달한 내용>과 확인한 --issue-url을 함께 보낸다. 각 announce에는 해당 Run·Dispatch·실행기를 그대로 사용한다.
+대시보드와 작업일지에 실행 관계를 남길 때는 Run을 실제로 생성·연결한 뒤 `workflow orca-run <Run ID> --event started --task <요청>`을 호출하고, 실제 Run 종료·대기 시 같은 ID로 completed·failed·waiting을 기록한다. Run이 담당하는 GitHub 이슈가 확인되면 orca-run에 `--issue-url <이슈 URL>`을 전달한다. 작업 이력은 이 번호로 검색한다. 라우터 Dispatch를 사용했으면 `workflow announce auto --step route`로 시작과 선택 결과를 보고한다. 그 판단으로 배정한 워커에는 --parent-dispatch <라우터 Dispatch ID>를 전달한다. 정책 결정을 요청한 워커에서 분기한 경우에는 해당 워커의 Dispatch를 부모로 연결한다. 승인된 정책을 받아 구현을 다시 시작한 워커에는 --policy-decision <실제 전달한 내용>과 확인한 --issue-url을 함께 보낸다. 각 announce에는 해당 Run·Dispatch·실행기를 그대로 사용한다.
 
 여러 이슈를 함께 맡으면 독립적인 수정 범위와 선행 계약을 확인해 작업별 워크트리와 Dispatch를 배정한다. 공용 개발 서버, 테스트 계정 또는 콜백 주소가 겹치는 QA는 코디네이터가 앞 배정의 종료를 확인한 뒤 다음 배정을 연다. PR별로 환경과 데이터가 분리되면 QA도 동시에 배정할 수 있다.
 
 긴 요청을 기록할 때는 첫 줄에 대상과 변경 동작을 한 문장으로 적고 빈 줄 아래에 요청 전문과 인수 조건을 전달한다. GitHub 이슈에 제목이 있으면 첫 줄에 이슈 번호와 원래 제목을 함께 쓴다.
+
+사람에게 정책이나 승인을 요청한 시점에는 orca-run과 해당 announce에 `--event approval_required`를 사용한다. announce의 --message에 선택할 내용과 영향을 넣고, 답이 올 때까지 후속 수정 배정을 보류한다. 승인된 기준 안에서 리뷰 결과를 개발 워커에 돌려보냈으면 리뷰 Dispatch에는 `--event auto_rework --message "<수정 사유>"`, 다음 개발 Dispatch에는 started를 기록한다. 환경·자원 대기는 waiting을 사용한다.

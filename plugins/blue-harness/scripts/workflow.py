@@ -14,6 +14,7 @@ from uuid import uuid4
 
 import activity
 import issues
+import knowledge
 import pull_requests
 import rules
 import workspace
@@ -43,6 +44,10 @@ def arguments(commands):
     parser.add_argument("--workspace", help="현재 worktree 바깥에서 초기화한 워크스페이스 경로")
     actions = parser.add_subparsers(dest="operation", required=True)
     actions.add_parser("list")
+    lesson = actions.add_parser("knowledge", help="프로젝트별 안티패턴 조회 및 검증된 교훈 채택")
+    lesson.add_argument("knowledge_action", metavar="list|accept|dismiss", choices=["list", "accept", "dismiss"])
+    lesson.add_argument("key", nargs="?")
+    lesson.add_argument("--project", help="워크스페이스 상대 경로")
     show = actions.add_parser("show")
     show.add_argument("name", choices=NAMES)
     brief = actions.add_parser("brief", help="다른 조정자가 사용할 단계 지침 출력")
@@ -64,13 +69,18 @@ def arguments(commands):
     kind = change.add_mutually_exclusive_group(required=True)
     kind.add_argument("--label-event-id", type=int)
     kind.add_argument("--comment-id", type=int)
+    link = actions.add_parser("issue-link", help="워크스페이스에 두 GitHub 이슈의 직접 관계를 기록")
+    link.add_argument("issue_url", help="기준 이슈 URL (subissue에서는 상위 이슈)")
+    link.add_argument("relation", choices=["related", "subissue"])
+    link.add_argument("target_url", help="연결할 이슈 URL")
+    link.add_argument("--remove", action="store_true", help="저장한 관계 해제")
     announce = actions.add_parser("announce", help="Orca가 확인한 실제 Dispatch의 단계 전환 알림")
     announce.add_argument("name", choices=["auto", *NAMES])
     announce.add_argument("--step", required=True)
     announce.add_argument("--run-id", help="같은 Orca Run의 Dispatch를 묶을 식별자")
     announce.add_argument("--dispatch", required=True)
     announce.add_argument("--runtime", required=True, choices=["claude", "codex"])
-    announce.add_argument("--event", required=True, choices=["started", "progress", "waiting", "completed", "failed"])
+    announce.add_argument("--event", required=True, choices=["started", "progress", "waiting", "approval_required", "auto_rework", "completed", "failed"])
     announce.add_argument("--worker-directory", help="확인된 Orca 워커의 실제 작업 폴더")
     announce.add_argument("--message", help="워커가 보고한 현재 작업 또는 결과 요약")
     announce.add_argument("--parent-dispatch", help="이 배정을 유발한 실제 상위 Dispatch ID")
@@ -78,8 +88,9 @@ def arguments(commands):
     announce.add_argument("--issue-url", help="이 배정과 연결된 실제 작업 이슈 URL")
     coordinator = actions.add_parser("orca-run", help="확인된 Orca Run의 시작·대기·종료 기록")
     coordinator.add_argument("id")
-    coordinator.add_argument("--event", required=True, choices=["started", "waiting", "completed", "failed"])
+    coordinator.add_argument("--event", required=True, choices=["started", "waiting", "approval_required", "completed", "failed"])
     coordinator.add_argument("--task", required=True, help="이 Run의 작업 제목 또는 요청")
+    coordinator.add_argument("--issue-url", help="이 Run이 담당하는 GitHub 이슈 URL")
     start = actions.add_parser("start")
     start.add_argument("name", choices=["auto", *NAMES])
     start.add_argument("--host", choices=["claude", "codex"])
@@ -99,9 +110,13 @@ def arguments(commands):
         if op == "watch":
             sub.add_argument("--worker", help="이 워커 ID의 실행 기록만 관찰")
             sub.add_argument("--follow", action="store_true", help="새 단계와 다음 실행도 중단할 때까지 관찰")
+    shown = actions.add_parser("question-shown", help="호스트가 실제 사용자 질문을 표시한 뒤 전달 사실을 기록")
+    shown.add_argument("id")
+    shown.add_argument("--request-id", required=True)
     resume = actions.add_parser("resume")
     resume.add_argument("id")
     resume.add_argument("--answer", required=True, help="결정 내용 또는 실패·중단 뒤 확인한 재시도 근거")
+    resume.add_argument("--request-id", help="답변 대상 질문 ID 검증")
     resume.add_argument("--approve", action="store_true", help="사용자가 확정한 결정을 해당 실행에 적용")
     resume.add_argument("--policy-change", action="store_true", help="이번 구현 결정을 정책 원본에 먼저 반영")
     resume.add_argument("--issue-url", help="정책 변경을 기록할 기존 작업 이슈 URL")
@@ -129,6 +144,16 @@ def database(root):
     db.executescript("""
         CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, run TEXT, message TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS lessons (
+            id TEXT PRIMARY KEY, project TEXT NOT NULL, run TEXT NOT NULL, worker TEXT NOT NULL,
+            symptom TEXT NOT NULL, data TEXT NOT NULL, status TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS lessons_project ON lessons(project,status);
+        CREATE TABLE IF NOT EXISTS issue_links (
+            origin TEXT NOT NULL, relation TEXT NOT NULL, target TEXT NOT NULL,
+            PRIMARY KEY(origin,relation,target));
+        CREATE TABLE IF NOT EXISTS run_issues (
+            run TEXT PRIMARY KEY, repository TEXT NOT NULL COLLATE NOCASE, number INTEGER NOT NULL,
+            source TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY, value TEXT);
     """)
     return db
@@ -155,10 +180,26 @@ def desktop_notice(message):
         print(f"macOS 알림 전송 실패: {error}", file=sys.stderr)
 
 
-def record_receipt(db, root, run_id, source, key, note):
+def store_run_issue(db, run_id, url, source):
+    endpoint = issues.linked_issue(url)
+    _, owner, repo, _, number = endpoint.split("/")
+    repository = owner + "/" + repo
+    db.execute("""INSERT INTO run_issues(run,repository,number,source) VALUES(?,?,?,?)
+                  ON CONFLICT(run) DO UPDATE SET repository=excluded.repository, number=excluded.number,
+                  source=excluded.source WHERE run_issues.source='published' AND excluded.source='assigned'""",
+               (run_id, repository, int(number), source))
+    if source == "assigned" and not db.execute(
+            "SELECT 1 FROM run_issues WHERE run=? AND repository=? AND number=?",
+            (run_id, repository, int(number))).fetchone():
+        raise ValueError("진행 중인 작업 이슈가 다릅니다.")
+
+
+def record_receipt(db, root, run_id, source, key, note, published=None):
     with db:
         db.execute("CREATE TABLE IF NOT EXISTS event_receipts (run TEXT, receipt TEXT, PRIMARY KEY(run, receipt))")
         inserted = db.execute("INSERT OR IGNORE INTO event_receipts VALUES (?,?)", (run_id, key))
+        if published:
+            store_run_issue(db, run_id, published["url"], "published")
         if inserted.rowcount:
             line = activity.line_for(run_id, source, note)
             db.execute("INSERT INTO events(run,message) VALUES(?,?)", (run_id, line))
@@ -167,12 +208,21 @@ def record_receipt(db, root, run_id, source, key, note):
 
 def record(db, root, run, message, worker_result=False):
     current = run.get("current") or {}
+    if run.get("approval") and run["state"] == "waiting" and not run.get("request_id"):
+        run["request_id"] = uuid4().hex
     if worker_result and current.get("worker"):
         worker = dict(kind="cli", worker=current["worker"], role=current["agent"], step=current["step"],
                       runtime=current["runtime"], skill=current["skill"], parent=run["id"])
         message = workers.message(worker, message, run.get("reason") or "")
     line = activity.line_for(run["id"], run["workflow"], message)
     with db:
+        latest = (run.get("history") or [{}])[-1]
+        if worker_result and latest.get("antipatterns"):
+            knowledge.save(db, latest["project"], run["id"], latest["worker"], latest["antipatterns"])
+        if run.get("work_issue"):
+            store_run_issue(db, run["id"], run["work_issue"], "assigned")
+        elif run.get("issue"):
+            store_run_issue(db, run["id"], run["issue"]["url"], "published")
         db.execute("INSERT OR REPLACE INTO runs(id,data) VALUES(?,?)",
                    (run["id"], json.dumps(run, ensure_ascii=False)))
         db.execute("INSERT INTO events(run,message) VALUES(?,?)", (run["id"], line))
@@ -205,6 +255,7 @@ def observed(db, root, run_id):
                     run.update(state="interrupted", reason="조정자가 종료됐습니다. 작업 트리와 남은 프로세스를 확인한 뒤 재개하세요.")
         except ValueError:
             pass  # The coordinator still holds this run.
+    run["resume_requires_approval"] = activity.needs_approval(run)
     return run
 
 
@@ -223,6 +274,7 @@ def provider(root, owner, role, host, is_policy, settings):
 
 def summary(run, root):
     result = {k: run.get(k) for k in ("id", "workflow", "state", "current", "directory", "reason")}
+    result["approval"] = activity.needs_approval(run)
     path = activity.document_path(workspace.state_dir(root) / "runtime", run["id"])
     if path.is_file():
         result["journal_path"] = str(path)
@@ -320,6 +372,11 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
     profile = workspace.profile(root, owner)
     context = dict(task=run["task"], step=step["task"], project=profile, topic=run["topic"],
                    policy=policy, workspace=str(root), working_directory=str(folder), prior=run["history"])
+    lessons = knowledge.confirmed(db, owner.relative_to(root).as_posix())
+    if lessons:
+        context["verified_antipatterns"] = lessons
+    if run.get("implementation_plan") and run["workflow"] in {"implementation", "bug-fix"}:
+        context["implementation_plan"] = run["implementation_plan"]
     if run.get("applied_policies"):
         context["applied_policies"] = run["applied_policies"]
     if role == "qa" and run.get("qa_resource"):
@@ -340,8 +397,16 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
     instructions = (PLUGIN / "AGENTS.md").read_text(encoding="utf-8")
     output = ('JSON 객체 한 개만 반환한다. status는 ok, blocked, decision, rework, already_implemented 중 하나다. '
               'summary에 근거 파일, 실행한 검사와 결과, 후속 단계에 필요한 사실을 기록한다. '
+              '기존 계약으로 답이 정해진 결함은 rework로, 정책·권한·인수 기준을 사람이 선택해야 하면 decision으로 보고한다. '
               'blocked는 환경·설계·수동 검사 차단, decision은 사용자 결정, rework는 실제 수정이 필요한 검토 결과다. '
+              'blocked, decision, rework 결과에는 원인과 남은 조치를 한 문장으로 적은 reason을 포함한다. '
+              'decision 또는 선택지 정리 단계에서는 question에 사용자에게 할 질문을, 실제 선택지가 있으면 options 문자열 배열에 넣는다. '
               'already_implemented는 구현 전 점검에서만 쓴다.')
+    if step["id"] == "implementation-plan":
+        output += ' ok이면 plan에 순서대로 {"task":"구현 단위","verify":"완료 확인 방법"} 객체 배열을 넣는다.'
+    if role in {"bug-analysis", "reviewer", "qa"}:
+        output += (' 재현·검증한 반복 가능 결함은 antipatterns 배열에 symptom, cause, evidence, prevention 문자열로 '
+                   '제안한다. 불확실한 가설과 제품 정책, 비밀값을 넣지 않는다.')
     output += rules.prompt(project_rules)
     if "issue_format" in context:
         output += ' ok 결과에 fields 객체를 포함한다. issue_format의 모든 {{이름}}에 대응하는 문자열을 작성한다.'
@@ -354,7 +419,7 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
     if role == "qa":
         output += ' ok인 경우 실제 실행한 명령·결과 또는 재현 관찰을 evidence 문자열 배열에 넣는다.'
     if routing:
-        output += (' route 값을 다음 중 하나로 지정한다: ' + ', '.join(NAMES + ["inquiry", "clarification"])
+        output += (' 원인 조사만 요청했거나 실패한 CI를 진단할 때는 investigation을 선택한다. route 값: ' + ', '.join(NAMES + ["inquiry", "clarification"])
                    + '. 정책 워크플로우에는 요청에 대응하는 등록된 topic을 함께 반환한다.')
     prompt = (f"{instructions}\n{role_text}\n{skill_text}\n"
               "현재 단계를 직접 수행하고 다른 실행기를 호출하지 않는다. 원격 게시·병합·배포는 수행하지 않는다. "
@@ -419,7 +484,9 @@ def begin_policy_change(root, run, topic, decision):
     workspace.target(root, topic)
     parent = {k: run[k] for k in ("workflow", "task", "steps", "cursor", "topic", "flags", "reworks")}
     implementation = next(i for i, step in enumerate(parent["steps"]) if step["id"] == "implement")
-    parent["cursor"] = min(parent["cursor"], implementation)
+    revisit = next((i for i, step in enumerate(parent["steps"]) if step["id"] in
+                    {"implementation-design", "implementation-plan"} and parent["flags"].get(step.get("when"))), implementation)
+    parent["cursor"] = min(parent["cursor"], revisit)
     parent["flags"]["implemented"] = False
     parent.update(decision=decision, start=len(run["history"]), requested_by=(run.get("current") or {}).get("worker"))
     policy_steps = [s for s in steps("policy-change") if s["id"] not in {"issue-draft", "issue-publish"}]
@@ -469,7 +536,7 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                 continue
             if "approval" in step:
                 run.update(state="waiting", current={"step": step["id"]}, reason=step["approval"], approval=True)
-                record(db, root, run, run["reason"])
+                record(db, root, run, "질문 전달 대기 · " + run["reason"])
                 return
             if step.get("action") == "return-to-implementation":
                 finish_policy_change(db, root, run)
@@ -501,6 +568,23 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                 result = execute_step(db, root, run, step, invoke, settings, locks, held)
             status, detail = result["status"], result["summary"]
             item = dict(step=step["id"], status=status, summary=detail)
+            if step["agent"] in {"bug-analysis", "reviewer", "qa"} and result.get("antipatterns"):
+                item["antipatterns"] = knowledge.proposals(result["antipatterns"])
+                item["project"] = destination(root, run)[0].relative_to(root).as_posix()
+            if step["id"] == "implementation-plan" and status == "ok":
+                plan = result.get("plan")
+                if not isinstance(plan, list) or not plan or not all(isinstance(v, dict) and all(
+                        isinstance(v.get(k), str) and v[k].strip() for k in ("task", "verify")) for v in plan):
+                    raise ValueError("구현 계획에는 작업별 task와 verify가 필요합니다.")
+                run["implementation_plan"] = item["plan"] = [dict(task=v["task"], verify=v["verify"]) for v in plan]
+            if status == "decision" or step["id"] == "options":
+                if isinstance(result.get("question"), str):
+                    item["question"] = result["question"].strip()
+                options = result.get("options")
+                if isinstance(options, list) and all(isinstance(v, str) and v.strip() for v in options):
+                    item["options"] = options[:10]
+            if status in {"blocked", "decision", "rework"} and isinstance(result.get("reason"), str):
+                item["reason"] = result["reason"].strip()
             if step["agent"] == "qa" and status == "ok":
                 evidence = result.get("evidence")
                 if not isinstance(evidence, list) or not evidence or not all(isinstance(v, str) and v.strip() for v in evidence):
@@ -525,8 +609,9 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
             if status == "rework":
                 target = step.get("retry")
                 if not target or run["reworks"] >= 3:
-                    run.update(state="waiting", reason=detail)
-                    record(db, root, run, "재작업 확인 필요", worker_result=True)
+                    limit = "자동 재작업 3회 소진" if target else "자동 재작업 단계 미지정"
+                    run.update(state="waiting", reason=f"{limit} · {detail}", approval=True)
+                    record(db, root, run, "질문 전달 대기", worker_result=True)
                     return
                 run["reworks"] += 1
                 run["flags"]["implemented"] = False
@@ -537,11 +622,13 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                 if step["agent"] != "preflight":
                     raise ValueError("이미 구현됨은 구현 전 점검에서만 반환할 수 있습니다.")
                 run["flags"]["implemented"] = True
-            for key in step.get("assess", []):
+            for key in (step.get("assess", []) if status != "already_implemented" else []):
                 flags = result.get("flags")
                 if not isinstance(flags, dict) or not isinstance(flags.get(key), bool):
                     raise ValueError(f"영향 분석 결과 flags.{key}에 불리언 값이 필요합니다.")
                 run["flags"][key] = flags[key]
+            if step["id"] == "preflight" and run["flags"].get("implementation_design"):
+                run["flags"]["implementation_plan"] = True
             if run["workflow"] == "auto":
                 route = result.get("route")
                 if route == "clarification":
@@ -568,6 +655,14 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
 
 
 def command(args, root, default_project, invoke, settings):
+    while True:
+        result = command_once(args, root, default_project, invoke, settings)
+        if not isinstance(result, argparse.Namespace):
+            return result
+        args = result
+
+
+def command_once(args, root, default_project, invoke, settings):
     op = args.operation
     if op == "list":
         emit(NAMES)
@@ -612,6 +707,52 @@ def command(args, root, default_project, invoke, settings):
         return 0
     db = database(root)
     try:
+        if op == "knowledge":
+            project = workspace.local_path(root, args.project, directory=True) if args.project else default_project
+            key = project.relative_to(root).as_posix()
+            if args.knowledge_action != "list":
+                check_local_worker()
+                with db:
+                    changed = db.execute("UPDATE lessons SET status=? WHERE id=? AND project=?",
+                                         ("accepted" if args.knowledge_action == "accept" else "dismissed", args.key, key))
+                    if not changed.rowcount:
+                        raise ValueError("이 프로젝트에 등록된 안티패턴 ID가 필요합니다.")
+            emit([dict(id=i, run=r, worker=w, status=t, **json.loads(v)) for i,r,w,t,v in db.execute(
+                "SELECT id,run,worker,status,data FROM lessons WHERE project=? ORDER BY rowid DESC", (key,))])
+            return 0
+        if op == "question-shown":
+            check_local_worker()
+            with lock(root, "run:" + args.id):
+                run = load(db, args.id)
+                if not activity.approval_prompt(run) or args.request_id != run.get("request_id"):
+                    raise ValueError("현재 대기 중인 질문과 요청 ID가 다릅니다.")
+                if not run.get("question_shown"):
+                    run["question_shown"] = "session"
+                    record(db, root, run, "사람 승인 요청 · 세션에 질문 전달")
+            return 0
+        if op == "issue-link":
+            origin, target = (issues.issue_key(url) for url in (args.issue_url, args.target_url))
+            if origin == target:
+                raise ValueError("서로 다른 두 이슈를 지정하세요.")
+            if args.relation == "related":
+                origin, target = sorted((origin, target))
+            edge = (origin, args.relation, target)
+            with db:
+                if args.remove:
+                    db.execute("DELETE FROM issue_links WHERE origin=? AND relation=? AND target=?", edge)
+                else:
+                    db.execute("BEGIN IMMEDIATE")
+                    if args.relation == "subissue":
+                        other_parent = db.execute("SELECT 1 FROM issue_links WHERE relation='subissue' "
+                                                  "AND target=? AND origin<>?", (target, origin)).fetchone()
+                        cycle = db.execute("""WITH RECURSIVE children(id) AS (VALUES (?)
+                            UNION SELECT target FROM issue_links JOIN children ON origin=id WHERE relation='subissue')
+                            SELECT 1 FROM children WHERE id=?""", (target, origin)).fetchone()
+                        if other_parent or cycle:
+                            raise ValueError("기존 상위 이슈 또는 순환 관계를 확인하세요.")
+                    db.execute("INSERT OR IGNORE INTO issue_links VALUES(?,?,?)", edge)
+            emit(dict(issue=origin, relation=args.relation, target=target, removed=args.remove))
+            return 0
         if op == "publish-issue":
             check_local_worker()
             project = workspace.local_path(root, args.project, directory=True)
@@ -624,7 +765,7 @@ def command(args, root, default_project, invoke, settings):
                 if args.run_id:
                     run_id = "orca:" + args.run_id
                     note = issues.publication_note(db, key, issue)
-                    record_receipt(db, root, run_id, "issue-create", key, note)
+                    record_receipt(db, root, run_id, "issue-create", key, note, published=issue)
                 emit(issue)
             return 0
         if op == "issue-event":
@@ -648,7 +789,10 @@ def command(args, root, default_project, invoke, settings):
                 raise ValueError("확인한 Run ID와 요청을 지정하세요.")
             run_id = "orca:" + args.id
             message = activity.COORDINATOR + json.dumps(dict(state=args.event, task=args.task), ensure_ascii=False)
-            activity.external_event(db, run_id, "Orca", message)
+            with db:
+                if args.issue_url:
+                    store_run_issue(db, run_id, args.issue_url, "assigned")
+                activity.external_event(db, run_id, "Orca", message)
             activity.refresh_document(db, root, run_id)
             return 0
         if op == "announce":
@@ -656,7 +800,7 @@ def command(args, root, default_project, invoke, settings):
             step = next((s for s in defined if s["id"] == args.step and "agent" in s), None)
             if step is None:
                 raise ValueError("알림에 해당하는 에이전트 단계를 찾을 수 없습니다.")
-            if args.event == "progress" and not (args.message or "").strip():
+            if args.event in {"progress", "approval_required", "auto_rework"} and not (args.message or "").strip():
                 raise ValueError("진행 중인 작업을 --message에 지정하세요.")
             worker = dict(kind="orca", worker=args.dispatch, step=args.step, role=step["agent"],
                           skill=step.get("skill"), runtime=args.runtime, parent=args.run_id)
@@ -743,13 +887,17 @@ def command(args, root, default_project, invoke, settings):
                 run = load(db, run_id)
                 if run["state"] in {"completed", "cancelled"}:
                     raise ValueError("이미 종료한 실행입니다.")
+                if getattr(args, "request_id", None) and args.request_id != run.get("request_id"):
+                    raise ValueError("이미 처리되었거나 다른 질문에 대한 답변입니다.")
                 if not args.answer.strip():
                     raise ValueError("재개 근거를 입력하세요.")
-                if run.get("approval") and not args.approve:
+                needs_approval = activity.needs_approval(run)
+                if needs_approval and not args.approve:
                     raise ValueError("사용자가 확정한 결정은 --approve와 함께 기록하세요. 거절은 workflow cancel로 종료하세요.")
                 policy_change = args.policy_change or run.get("pending_policy") is not None
                 if policy_change and not (run["workflow"] in ("implementation", "bug-fix")
-                                          and run["state"] == "waiting" and run.get("approval") and args.approve):
+                                          and run["state"] == "waiting" and run.get("approval") and args.approve
+                                          and run["history"] and run["history"][-1]["status"] == "decision"):
                     raise ValueError("구현 도중 대기 중인 정책 결정을 승인한 뒤 재개하세요.")
                 if args.issue_url:
                     issues.linked_issue(args.issue_url)
@@ -761,19 +909,56 @@ def command(args, root, default_project, invoke, settings):
                         raise ValueError("진행 중인 정책의 소유 대상을 바꿀 수 없습니다.")
                     run["topic"] = args.topic
                 step = run["steps"][run["cursor"]] if run["cursor"] < len(run["steps"]) else {}
-                run["history"].append(dict(step=step.get("id"), status="user", summary=args.answer))
+                run["history"].append(dict(step=step.get("id"), status="user", summary=args.answer, approved=needs_approval))
                 if policy_change:
                     topic = args.topic or (run.get("pending_policy") or {}).get("topic") or run["topic"]
                     begin_policy_change(root, run, topic, args.answer)
                 elif "approval" in step and run["state"] == "waiting":
                     run["cursor"] += 1
+                run.pop("question_shown", None)
+                run.pop("request_id", None)
                 run.update(state="ready", reason="", approval=False)
             transition = "오케스트레이터 시작" if op == "start" else "오케스트레이터 재개 · " + args.answer
+            if op == "resume" and needs_approval:
+                transition = "오케스트레이터 재개 · 사용자 승인 반영 · " + args.answer
             if op == "resume" and policy_change:
                 transition = f"사용자 정책 결정 승인 · {run['topic']} · {args.answer} → 정책 변경 흐름 시작"
             record(db, root, run, transition)
             drive(db, root, run, invoke, settings, getattr(args, "retry_unconfirmed", False))
-            emit(summary(run, root))
+            result = summary(run, root)
+            question = activity.approval_prompt(run)
+            if question:
+                result.update(approval_request=question, request_id=run.get("request_id"),
+                              waiting_for="question_delivery")
+                if sys.stdin.isatty() and sys.stderr.isatty():
+                    print(f"\n[{run_id}] {question}\n결정 내용을 입력하세요 (실행 취소: /cancel).", file=sys.stderr, flush=True)
+                    run["question_shown"] = "terminal"
+                    record(db, root, run, "사람 승인 요청 · 터미널 입력 대기")
+                    try:
+                        reply = input("> ").strip()
+                        while not reply:
+                            reply = input("> ").strip()
+                    except (EOFError, KeyboardInterrupt):
+                        run.pop("question_shown", None)
+                        record(db, root, run, "질문 입력 종료 · 미응답")
+                        return 0
+                    last = (run["history"] or [{}])[-1]
+                    is_rework = last.get("status") == "rework"
+                    if reply == "/cancel" or (is_rework and reply.upper() == "B"):
+                        run.update(state="cancelled", reason="사용자가 터미널에서 실행 취소")
+                        record(db, root, run, "실행 취소 · 사용자 답변")
+                        return 0
+                    choices = last.get("options") or []
+                    if len(reply) == 1 and "A" <= reply.upper() < chr(65 + len(choices)):
+                        reply = choices[ord(reply.upper()) - 65]
+                    elif is_rework and reply.upper() == "A":
+                        reply = "같은 단계 재검토 승인"
+                    return argparse.Namespace(operation="resume", id=run_id, answer=reply, approve=True,
+                                              policy_change=False, topic=None, issue_url=None,
+                                              request_id=run["request_id"], retry_unconfirmed=False)
+            emit(result)
+            if question:
+                print(f"\n[질문 전달 대기 · {run_id}] {question}\n호스트 세션에서 실제 질문을 표시한 뒤 question-shown으로 기록하고 답변을 기다리세요.", file=sys.stderr, flush=True)
             return 1 if run["state"] == "failed" else 0
     finally:
         db.close()

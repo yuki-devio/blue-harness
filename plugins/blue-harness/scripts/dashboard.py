@@ -1,6 +1,7 @@
 """Local, read-only views of the active workspace's SQLite history and journals."""
 from contextlib import closing, ExitStack
 from datetime import datetime
+from functools import lru_cache
 import fcntl
 import hashlib
 import html
@@ -20,8 +21,9 @@ import monitor
 import workers
 
 STYLE = Path(__file__).with_name("dashboard.css")
+PICKER_SCRIPT = Path(__file__).with_name("run-picker.js")
 STATES = {"ready": "준비", "started": "진행 중", "running": "진행 중", "completed": "완료",
-          "waiting": "결정·작업 대기", "failed": "실패", "interrupted": "중단",
+          "waiting": "작업 대기", "failed": "실패", "interrupted": "중단",
           "cancelled": "취소", "recorded": "기록됨"}
 
 
@@ -53,7 +55,7 @@ def tree_html(item):
 
 
 NAV = (("/active", "오케스트레이션", "tasks"), ("/history", "작업 이력", "history"),
-       ("/agents", "에이전트 로그", "agents"), ("/mcp", "MCP 연결", "mcp"), ("/sources", "데이터 원본", "database"))
+       ("/agents", "에이전트 로그", "agents"), ("/knowledge", "로컬 안티패턴", "history"), ("/mcp", "MCP 연결", "mcp"), ("/sources", "데이터 원본", "database"))
 ICONS = {
     "nodes": '<rect x="2" y="8" width="5" height="5" rx="1"/><rect x="13" y="2" width="5" height="5" rx="1"/><rect x="13" y="13" width="5" height="5" rx="1"/><path d="M7 10.5h3V4.5h3m-3 6v5h3"/>',
     "wait": '<circle cx="10" cy="10" r="7"/><path d="M8 7v6m4-6v6"/>',
@@ -66,19 +68,80 @@ ICONS = {
 }
 
 
+PROFILE_MENUS = {
+    "projects": "프로젝트 목록", "guides": "폴더 지침·규칙", "agents": "에이전트·스킬 정의", "hooks": "프로젝트 훅",
+    "issues": "GitHub 이슈·라벨", "policies": "정책 원본·후보", "documents": "팀 문서", "automation": "CI·PR 규칙"
+}
+
+
+@lru_cache(maxsize=4)
+def load_profile(path, revision):
+    data = workspace.read_object(path)
+    records = list(data.get("inventory", {}).get("records", []))
+    for project in data.get("projects", []):
+        records.append(dict(group="projects", kind=", ".join(project.get("roles", [])) or "프로젝트",
+                            path=project["path"], project=project["path"], scope=", ".join(project.get("technologies", [])),
+                            summary=project.get("description", "")))
+    return records
+
+
+def profile_rows(root):
+    path = workspace.state_dir(root) / workspace.INDEX
+    if path.is_symlink() or not path.is_file():
+        return []
+    stat = path.stat()
+    return load_profile(path, (stat.st_ino, stat.st_mtime_ns, stat.st_size))
+
+
+def profile_view(root, group, query, number):
+    records = [r for r in profile_rows(root) if r["group"] == group]
+    if not records:
+        raise KeyError(group)
+    projects = sorted({r["project"] for r in records})
+    needle = query.get("q", "").casefold().strip()
+    scope_input = query.get("scope", "").strip() if group == "guides" else ""
+    scope = Path(scope_input)
+    if scope_input:
+        records = [r for r in records if not scope.is_absolute() and ".." not in scope.parts
+                   and (scope == Path(r["scope"]) or Path(r["scope"]) in scope.parents)]
+    scope_field = ('<label>적용 폴더<input name="scope" placeholder="워크스페이스 상대 경로" value="'
+                   + esc(scope_input) + '"></label>') if group == "guides" else ""
+    records = [r for r in records if (not query.get("project") or r["project"] == query["project"])
+               and any(needle in str(v).casefold() for v in r.values())]
+    path = "/profile/" + group
+    options = ['<option value="">전체 프로젝트</option>'] + [
+        '<option value="' + esc(k) + '"' + (' selected' if query.get("project") == k else '') + '>' + esc(k) + '</option>' for k in projects]
+    body = heading(PROFILE_MENUS[group]) + ('<form class="filters"><label>프로젝트<select name="project">'
+            + "".join(options) + '</select></label>' + scope_field + '<label>경로·내용 검색<input type="search" name="q" value="'
+            + esc(query.get("q", "")) + '"></label><button>조회</button></form>')
+    offset = (number-1)*PAGE_SIZE
+    rows = [[esc(r["project"]), esc(r["kind"]), esc(r["path"]), esc(r["scope"]), log_text(r["summary"])]
+            for r in records[offset:offset+PAGE_SIZE]]
+    body += f'<h2>조회 결과 <em>{len(records)}건</em></h2><section class="panel">' + table(
+        ["프로젝트", "종류", "출처·항목", "범위·저장소" if group != "projects" else "기술", "요약"], rows, "검색 결과가 없습니다.")
+    return page(root, PROFILE_MENUS[group], body + pager(path, query, number, offset+PAGE_SIZE<len(records))+"</section>", path)
+
+
 def page(root, title, body, section="/history", refresh=False):
     nav = []
-    for path, label, icon in NAV:
+    groups = {r["group"] for r in profile_rows(root)}
+    menus = list(NAV)
+    menus[3:3] = [("/profile/"+key, value, "history") for key,value in PROFILE_MENUS.items() if key in groups]
+    for path, label, icon in menus:
+        if path == "/profile/projects":
+            nav.append('<span class="nav-group">프로젝트 구성</span>')
         if path in {"/active", "/mcp"}:
             group = "워크스페이스" if path == "/active" else "시스템"
             nav.append(f'<span class="nav-group">{group}</span>')
         active = ' aria-current="page"' if section == path else ""
         svg = '<svg viewBox="0 0 20 20" aria-hidden="true">' + ICONS[icon] + '</svg>'
         nav.append(f'<a href="{path}"{active}>{svg}{label}</a>')
-    section_name = dict((p, name) for p, name, _ in NAV).get(section, title)
+    section_name = dict((p, name) for p, name, _ in menus).get(section, title)
     return ('<!doctype html><html lang="ko"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            + ('<meta http-equiv="refresh" content="15">' if refresh else '') +
+            + ('<noscript><meta http-equiv="refresh" content="15"></noscript>' if refresh else '')
+            + ('<script defer src="/run-picker.js"' + (' data-refresh="15"' if refresh else '') + '></script>'
+               if section == "/active" else '') +
             '<link rel="stylesheet" href="/dashboard.css"><title>' + esc(title) + ' · Blue Harness</title></head><body>'
             '<aside><a class="brand" href="/"><i aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m12 3 8 5-8 5-8-5zm-8 9 8 5 8-5m-16 5 8 5 8-5"/></svg></i>Blue Harness</a>'
             '<nav aria-label="운영 메뉴">' + "".join(nav) + '</nav></aside>'
@@ -163,10 +226,13 @@ def search_form(path, query, states=(), sources=()):
                        '>' + esc(text) + '</option>' for value, text in choices)
         return f'<label>{label}<select name="{key}">{opts}</select></label>'
     keep = "".join(f'<input type="hidden" name="{k}" value="{esc(query[k])}">' for k in ("run", "live") if k in query)
-    search = '<label>검색어<input type="search" name="q" placeholder="작업명 또는 키워드" value="' + esc(query.get("q", "")) + '"></label>'
+    field = select("field", [("", "통합 검색"), ("issue", "담당 이슈"), ("linked", "연결 이슈"),
+                             ("title", "작업명")], "검색 기준") if path == "/history" else ""
+    placeholder = "검색어 입력" if field else "작업명 또는 키워드"
+    search = '<label>검색어<input type="search" name="q" placeholder="' + placeholder + '" value="' + esc(query.get("q", "")) + '"></label>'
     return ('<form class="filters" method="get" action="' + path + '">' + keep +
             (select("state", states, "작업 상태") if states else "") +
-            (select("source", sources, "기록 출처") if sources else "") + search +
+            (select("source", sources, "기록 출처") if sources else "") + field + search +
             '<button type="submit">조회</button><a class="button" href="' + path + '">초기화</a></form>')
 
 
@@ -174,6 +240,7 @@ def metadata(run_id, run, external, last):
     source = "Orca" if run_id.startswith("orca:") else ("Blue Harness" if run else "CLI 세션")
     state = (run or {}).get("state", "recorded")
     task = ((run or {}).get("policy_return") or run or {}).get("task")
+    state = activity.waiting_label(run) or state
     if external:
         state, task = external["state"], external["task"]
     flow = (run or {}).get("workflow")
@@ -182,14 +249,21 @@ def metadata(run_id, run, external, last):
 
 
 def current_state(runtime, run):
-    if run and run["state"] in {"running", "ready"}:
+    terminal_wait = run and run["state"] == "waiting" and run.get("question_shown") == "terminal"
+    if run and (terminal_wait or run["state"] in {"running", "ready"}):
         lock = runtime / (hashlib.sha256(("run:" + run["id"]).encode()).hexdigest() + ".lock")
         try:
             with lock.open("rb") as guard:
                 fcntl.flock(guard, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            run["state"] = "interrupted"
+            if terminal_wait:
+                run.pop("question_shown", None)
+            else:
+                run["state"] = "interrupted"
         except FileNotFoundError:
-            run["state"] = "interrupted"
+            if terminal_wait:
+                run.pop("question_shown", None)
+            else:
+                run["state"] = "interrupted"
         except BlockingIOError:
             pass
     return run
@@ -199,6 +273,10 @@ def catalog(db, runtime):
     rows = []
     names = set()
     if db:
+        stored_issues = {}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='run_issues'").fetchone():
+            stored_issues = {key: (repo.casefold(), str(number)) for key, repo, number in
+                             db.execute("SELECT run,repository,number FROM run_issues")}
         # Select just the latest event of each kind before joining the larger run snapshots.
         query = """WITH latest AS (
                        SELECT run,max(seq) seq,
@@ -215,6 +293,10 @@ def catalog(db, runtime):
             payload = (coordinator or "").partition(" | ")[2]
             external = json.loads(payload[len(activity.COORDINATOR):]) if payload.startswith(activity.COORDINATOR) else None
             row = metadata(run_id, run, external, last)
+            row["issue"] = stored_issues.get(run_id)
+            if run and not row["issue"]:
+                # Older snapshots already have an authoritative assignment URL or publication receipt.
+                row["issue"] = issue_filter(run.get("work_issue") or (run.get("issue") or {}).get("url") or "")
             header, _, payload = (worker or "").partition(" | ")
             if payload.startswith(workers.PREFIX):
                 latest_worker = json.loads(payload[len(workers.PREFIX):])
@@ -234,26 +316,71 @@ def catalog(db, runtime):
     return rows
 
 
-ACTIVE = {"running", "started", "ready", "waiting", "queued", "paused", "awaiting_plan", "awaiting_review",
+ACTIVE = {"question_pending", "rework_check", "approval_required", "running", "started", "ready", "waiting", "queued", "paused", "awaiting_plan", "awaiting_review",
           "awaiting_inputs", "question", "pausing", "project_pausing", "cancelling", "blocked"}
-STATES.update(ended="실행 종료", done="완료", queued="배정 대기", awaiting_plan="계획 검토 대기", awaiting_review="리뷰 대기",
+STATES.update(question_pending="질문 전달 대기", approval_answered="승인 후 재개", approval_required="사람 승인 요청", decision="결정 필요", auto_rework="자동 재작업", rework_check="재작업 확인 대기", rework="수정 요청", ended="실행 종료", done="완료", queued="배정 대기", awaiting_plan="계획 검토 대기", awaiting_review="리뷰 대기",
               connected="연결됨", offline="연결 종료 · 신호 없음", paused="일시 중지", blocked="차단", awaiting_inputs="입력 대기", question="결정 대기")
 
 
 def workspace_rows(root, db, runtime, history):
     rows = catalog(db, runtime)
     for task in history.tasks():
-        rows.append(dict(id=task["id"], task=task["title"], source="로컬 하네스", external=True,
+        issue = issue_filter(task["source"] or "")
+        if issue and not issue[0] and task["repo"]:
+            issue = (task["repo"].casefold(), issue[1])
+        rows.append(dict(issue=issue, id=task["id"], task=task["title"], source="로컬 하네스", external=True,
                          state=task["status"], flow=task["stage"], project=Path(task["path"]).relative_to(root),
                          time=harness_history.timestamp(task["updated"])))
     return sorted(rows, key=lambda r: r["time"], reverse=True)
 
 
-def index(root, rows, query, number):
+def issue_filter(query):
+    """Recognize exact issue numbers, repository shorthands and GitHub issue links."""
+    repo = r"([\w.-]+/[\w.-]+)"
+    link = re.fullmatch(r"https://github\.com/" + repo + r"/issues/([1-9][0-9]*)/?(?:[?#][^\s]*)?", query, re.I)
+    short = re.fullmatch(r"(?:" + repo + r"#|#?)([1-9][0-9]*)", query)
+    match = link or short
+    if not match:
+        return None
+    repository, number = match.groups()
+    return (repository or "").casefold(), number
+
+
+def linked_matches(db, issue):
+    if not db or not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='issue_links'").fetchone():
+        return {}
+    matches = {}
+    for origin, relation, target in db.execute("SELECT origin,relation,target FROM issue_links"):
+        for reference, other, direction in ((origin, target, "하위 이슈"), (target, origin, "상위 이슈")):
+            repo, number = reference.split("#")
+            if issue[1] == number and (not issue[0] or issue[0] == repo):
+                label = "관련 이슈" if relation == "related" else direction
+                matches.setdefault(tuple(other.split("#")), []).append(reference + "의 " + label)
+    return matches
+
+
+def index(root, rows, query, number, db):
     path = "/history"
     states = [("", "전체 상태")] + [(v, STATES.get(v, v)) for v in sorted({r["state"] for r in rows})]
     sources = [("", "전체 출처")] + [(v, v) for v in sorted({r["source"] for r in rows})]
-    search = query.get("q", "").casefold()
+    search = query.get("q", "").strip().casefold()
+    issue = issue_filter(search)
+    field = query.get("field", "")
+    matches = {}
+    if search and field == "linked":
+        matches = linked_matches(db, issue) if issue else {}
+        rows = [r for r in rows if r.get("issue") in matches]
+        search = ""
+    elif search and field == "title":
+        rows = [r for r in rows if search in task_title(r["task"]).casefold()]
+        search = ""
+    elif search and field == "issue" and not issue:
+        rows = []
+    elif issue:
+        repo, issue_number = issue
+        rows = [r for r in rows if r.get("issue") and r["issue"][1] == issue_number
+                and (not repo or r["issue"][0] == repo)]
+        search = ""
     rows = [r for r in rows if (not query.get("state") or r["state"] == query["state"]) and
             (not query.get("source") or r["source"] == query["source"]) and
             search in " ".join(str(r.get(k, "")) for k in ("id", "task", "flow", "project")).casefold()]
@@ -261,12 +388,16 @@ def index(root, rows, query, number):
     records = []
     for row in rows[start:start + PAGE_SIZE]:
         target = "/task" if row.get("external") else ("/archive" if row.get("archive") else "/run")
-        records.append([tag(row["state"]), anchor(target, row["id"], task_title(row["task"])), esc(row["source"]),
+        issue_cell = "#" + esc(row["issue"][1]) if row.get("issue") else "—"
+        task_cell = anchor(target, row["id"], task_title(row["task"]))
+        if matches:
+            task_cell += '<small>' + esc(" · ".join(matches[row["issue"]])) + '</small>'
+        records.append([tag(row["state"]), issue_cell, task_cell, esc(row["source"]),
                         esc(row["flow"] or "—"), esc(row.get("role") or "—"), esc(row.get("project") or "—"), esc(row["time"])])
     title = "작업 이력"
     body = heading(title) + search_form(path, query, states, sources) + f'<h2>조회 결과 <em>{len(rows):,}건</em></h2>'
     empty = "조건에 맞는 작업이 없습니다." if any(query.get(k) for k in ("q", "state", "source")) else "아직 실행 기록이 없습니다."
-    body += '<section class="panel work-history">' + table(["상태", "작업명", "조정자", "워크플로우 · 단계", "최근 역할", "프로젝트", "최근 활동"], records, empty)
+    body += '<section class="panel work-history">' + table(["상태", "담당 이슈", "작업명", "조정자", "워크플로우 · 단계", "최근 역할", "프로젝트", "최근 활동"], records, empty)
     return page(root, title, body + pager(path, query, number, start + PAGE_SIZE < len(rows)) + "</section>", path)
 
 
@@ -300,7 +431,7 @@ def assignment_map(selected, by_id):
         w = by_id[key]
         skill = activity.SKILLS.get(w["skill"], w["skill"])
         subtitle = " · ".join(filter(None, [activity.RUNTIMES.get(w["runtime"], w["runtime"]), skill]))
-        return '<li>' + node_card(worker_label(w), w["state"], subtitle or w["id"], "worker", "#" + worker_anchor(key)) + descendants(key) + '</li>'
+        return '<li>' + node_card(worker_label(w), w.get("outcome", w["state"]), subtitle or w["id"], "worker", "#" + worker_anchor(key)) + descendants(key) + '</li>'
 
     def descendants(key):
         keys = children.get(key, [])
@@ -312,6 +443,99 @@ def assignment_map(selected, by_id):
                           href("/task" if selected.get("external") else "/run", selected["id"]))
     return ('<div class="map-scroll" tabindex="0" aria-label="에이전트 배정 그래프"><ul class="map-tree"><li>'
             + root_card + descendants("") + '</li></ul></div>')
+
+
+ATTENTION = {"question_pending": "결정할 내용", "approval_answered": "요청 사유", "approval_required": "승인 요청 사유", "auto_rework": "자동 재작업 사유", "rework_check": "확인 사유", "blocked": "차단 사유", "decision": "필요한 결정", "rework": "수정 요청"}
+
+
+def worker_outcomes(run, by_id, events=()):
+    times = [line[1:line.index("]")] for line in events if line.partition(" | ")[2].startswith(("오케스트레이터 재개", "사용자 정책 결정 승인"))]
+    if len(times) != sum(item.get("status") == "user" for item in run.get("history", [])):
+        times = []
+    times = iter(times)
+    previous = None
+    for item in run.get("history", []):
+        resumed_at = next(times, "") if item["status"] == "user" else ""
+        worker = by_id.get(item.get("worker"))
+        if worker and item["status"] in ATTENTION:
+            worker["outcome"] = worker.get("transition", item["status"])
+            if (activity.approval_prompt(run) and (run.get("current") or {}).get("worker") == item["worker"]):
+                worker["outcome"] = activity.waiting_label(run)
+            worker["report"] = item.get("summary", "")
+            worker["reason"] = item.get("reason", "")
+            previous = worker if worker["outcome"] in {"blocked", "decision", "question_pending", "approval_required", "rework_check"} else None
+        elif previous and item["status"] == "user" and item.get("step") == previous.get("step"):
+            previous["resumed"] = item.get("summary", "")
+            previous["resumed_at"] = resumed_at
+            previous["approved"] = item.get("approved") is True
+            if previous["approved"]:
+                previous["outcome"] = "approval_answered"
+            previous = None
+        else:
+            previous = None
+
+
+def outcome_note(w):
+    outcome = w.get("outcome")
+    if not outcome:
+        return ""
+    report = w.get("report") or w["detail"]
+    reason = w.get("reason")
+    if not reason and outcome in {"auto_rework", "rework_check", "rework", "approval_answered", "question_pending"}:
+        findings = []
+        for line in report.splitlines():
+            cells = [v.strip() for v in line.strip().strip("|").split("|")]
+            match = re.match(r"(R-\d+)\b", cells[0], re.I)
+            if match and len(cells) >= 3:
+                findings.append(match[1] + " · " + cells[2].replace("`", ""))
+        reason = " / ".join(findings)
+    if not reason:
+        # Older reports contain only free text. Quote an actual failure sentence when available.
+        sentences = re.split(r"(?<=[.!?])\s+|\n+", report)
+        reason = next((line for line in sentences if outcome == "blocked" and
+                       re.search(r"EPERM|EACCES|permission denied|권한 부족|권한이 없", line, re.I)),
+                      next((line for line in sentences if line.strip()), "사유 기록 없음"))
+    note = f'<div class="outcome-note"><b>{ATTENTION[outcome]}</b> {esc(reason)}</div>'
+    if w.get("resumed"):
+        note += '<details class="log-note"><summary>재개됨 · 재개 근거</summary><pre>' + esc(w["resumed"]) + '</pre></details>'
+    if report and report != reason:
+        note += '<details class="log-note"><summary>보고 원문</summary><pre>' + esc(report) + '</pre></details>'
+    return note
+
+
+def stage_timeline(run, by_id):
+    """Local workflow stages are dispatched serially. Native children and Orca have separate lifecycles."""
+    attempts = sorted((w for w in by_id.values() if w.get("run_id") == run["id"]),
+                      key=lambda w: w["start_position"])
+    if not attempts:
+        return ""
+    results = {h["worker"]: h["status"] for h in run["history"] if h.get("worker")}
+    items = []
+    for index, worker in enumerate(attempts):
+        previous = attempts[index - 1] if index else None
+        handoff = ""
+        if (previous and previous.get("finish_position", worker["start_position"]) < worker["start_position"]
+                and previous["workflow"] == worker["workflow"]):
+            outcome = results.get(previous["id"])
+            if (worker["role"] == "reviewer" and worker["skill"] == "code-review"
+                    and previous["step"] == "implement" and outcome == "ok"):
+                handoff = f"검토 대상 · {index}번 구현 결과"
+            elif worker["step"] == "implement" and outcome == "rework":
+                handoff = f"{index}번 {worker_label(previous)}의 수정 요청 반영"
+            elif worker["step"] == previous["step"] and outcome in {"blocked", "decision"}:
+                handoff = f"{index}번 단계 재개"
+        state = worker.get("outcome", worker["state"])
+        started = local_time(worker["started"])
+        finished = local_time(worker.get("finished", ""))
+        timing = started
+        if finished:
+            timing += " → " + (finished[11:] if started[:10] == finished[:10] else finished)
+        label = activity.STEPS.get(worker["step"], worker["step"]) or worker_label(worker)
+        items.append(f'<li><span class="attempt-no">{index + 1}</span><div>'
+                     f'<strong>{esc(label)}</strong> {tag(state)}'
+                     + (f'<p>{esc(handoff)}</p>' if handoff else '')
+                     + f'<small>{esc(timing)}</small>' + outcome_note(worker) + '</div></li>')
+    return '<ol class="stage-timeline">' + "".join(items) + '</ol>'
 
 
 def observed_sessions(db, rows):
@@ -329,6 +553,26 @@ def observed_sessions(db, rows):
                 untracked[run_id]["state"] = "running" if "running" in states else "waiting"
 
 
+def run_workers(root, db, history, row):
+    run = None
+    if row.get("external"):
+        by_id = monitor.local_workers(history, row["id"])
+    else:
+        run, events = activity.journal_snapshot(db, root, row["id"], None)
+        by_id = monitor.blue_workers(events)
+    if run:
+        worker_outcomes(run, by_id, events)
+        current_worker = (run.get("current") or {}).get("worker")
+        for w in by_id.values():
+            if w["kind"] == "cli" and w["id"] != current_worker and w["state"] == "waiting":
+                w["state"] = "ended"
+    if row["state"] not in ACTIVE:
+        for w in by_id.values():
+            if w["state"] in {"waiting", "running"}:
+                w["state"] = "ended"
+    return run, by_id
+
+
 def overview(root, db, history, rows, query):
     observed_sessions(db, rows)
     current = [r for r in rows if r["state"] in ACTIVE]
@@ -344,13 +588,11 @@ def overview(root, db, history, rows, query):
         choices.insert(0, selected)
 
     by_id = {}
+    run = None
     reason = ""
     upcoming = []
-    if selected and selected.get("external"):
-        by_id = monitor.local_workers(history, selected["id"])
-    elif selected and db:
-        run, events = activity.journal_snapshot(db, root, selected["id"], None)
-        by_id = monitor.blue_workers(events)
+    if selected:
+        run, by_id = run_workers(root, db, history, selected)
         reason = (run or {}).get("reason") or ""
         if run:
             stage = run.get("current") or {}
@@ -366,14 +608,6 @@ def overview(root, db, history, rows, query):
                         upcoming.append(step)
                 if stage.get("resource"):
                     reason = "공용 QA 환경 · " + stage["resource"]
-            for w in by_id.values():
-                # A resumed local step starts a new CLI worker for the same assignment.
-                if w["kind"] == "cli" and w["id"] != current_worker and w["state"] == "waiting":
-                    w["state"] = "ended"
-    if selected and selected["state"] not in ACTIVE:
-        for w in by_id.values():
-            if w["state"] in {"waiting", "running"}:
-                w["state"] = "ended"
     waiting = [w for w in by_id.values() if w["state"] == "waiting"]
     live = query.get("live", "1") == "1"
     params = {"live": "0" if live else "1"}
@@ -384,37 +618,68 @@ def overview(root, db, history, rows, query):
             f'<a class="live-toggle" href="{esc(toggle)}" title="자동 갱신 전환">'
             f'<span class="pulse {"on" if live else ""}"></span>{"15초 자동 갱신" if live else "자동 갱신 꺼짐"}</a></div>')
 
+    selected_running = sum(w["state"] == "running" for w in by_id.values())
+    total_running = 0
+    for row in current:
+        if row is selected:
+            total_running += selected_running
+        else:
+            _, others = run_workers(root, db, history, row)
+            total_running += sum(w["state"] == "running" for w in others.values())
     metrics = [("현재 작업", len(current), "워크스페이스 전체", "nodes", "purple"),
-               ("실행 중 에이전트", sum(w["state"] == "running" for w in by_id.values()), "선택한 실행", "agents", "mint"),
+               ("실행 중 에이전트", total_running, f"워크스페이스 전체 · 선택한 실행 {selected_running}개", "agents", "mint"),
                ("대기 에이전트", len(waiting), "선택한 실행", "wait", "amber"),
                ("완료 에이전트", sum(w["state"] == "completed" for w in by_id.values()), "선택한 실행", "check", "blue")]
     body += '<div class="metric-grid">' + ''.join(
         f'<section class="metric {color}"><div><span>{esc(label)}</span><i>{glyph(icon)}</i></div>'
         f'<strong>{count}</strong><small>{scope}</small></section>' for label, count, scope, icon, color in metrics) + '</div>'
     if choices:
-        options = ''.join(f'<option value="{esc(choice(r))}"' + (' selected' if r is selected else '') + '>'
-                          + esc(task_title(r["task"]) + " · " + r["id"]) + '</option>' for r in choices)
-        body += ('<form class="run-picker" action="/active"><label for="run-choice">실행 선택</label>'
-                 f'<select id="run-choice" name="run">{options}</select><input type="hidden" name="live" value="{int(live)}">'
-                 '<button>보기</button></form>')
+        items = []
+        for row in choices:
+            url = "/active?" + urlencode({"run": choice(row), "live": int(live)})
+            current_attr = ' aria-current="true"' if row is selected else ""
+            items.append(f'<li><a href="{esc(url)}"{current_attr}><span class="choice-text">'
+                         f'<strong>{esc(task_title(row["task"]))}</strong>'
+                         f'<small>{esc(row["source"])} · {esc(row["id"])}</small></span>'
+                         f'{tag(row["state"])}</a></li>')
+        body += ('<div class="run-field"><span id="run-label">실행 선택</span>'
+                 '<details class="run-picker"><summary aria-labelledby="run-label run-value">'
+                 f'<strong id="run-value">{esc(task_title(selected["task"]))}</strong></summary>'
+                 '<ul aria-label="실행 목록">' + "".join(items) + '</ul></details></div>')
     detail_link = ""
     if selected:
         detail_link = anchor("/task" if selected.get("external") else "/run", selected["id"], "실행 상세 ↗")
     task = task_title(selected["task"]) if selected else root.name
-    body += ('<div class="monitor-grid"><section class="module"><div class="module-head"><div><h2>에이전트 배정 흐름</h2>'
-             f'<small>{esc(task)}</small></div>{detail_link}</div><div class="canvas">'
-             + assignment_map(selected, by_id) + '</div></section>')
-    pending = [(worker_label(w), w["detail"] or w["id"]) for w in waiting]
-    if (selected and (selected["state"] in ACTIVE - {"running", "started"} or reason.startswith("공용 QA 환경"))
-            and not any(reason == detail for _, detail in pending)):
-        pending.insert(0, (task, reason or STATES.get(selected["state"], selected["state"])))
+    timeline = stage_timeline(run, by_id) if run else ""
+    diagram = '<div class="canvas">' + assignment_map(selected, by_id) + '</div>'
+    if timeline:
+        diagram = (timeline + '<details class="assignment-details"><summary>에이전트 배정 관계 보기</summary>'
+                   + diagram + '</details>')
+    panel_title = "단계 실행 순서" if timeline else "에이전트 배정 관계"
+    body += (f'<div class="monitor-grid"><section class="module"><div class="module-head"><div><h2>{panel_title}</h2>'
+             f'<small>{esc(task)}</small></div>{detail_link}</div>{diagram}</section>')
+    current_id = ((run or {}).get("current") or {}).get("worker")
+    pending = [(worker_label(w), w["detail"] or w["id"]) for w in waiting if w["id"] != current_id]
+    if selected and (selected["state"] in ACTIVE - {"running", "started"} or reason.startswith("공용 QA 환경")):
+        label = STATES.get(selected["state"], selected["state"])
+        detail = activity.approval_prompt(run) or reason or label
+        if not any(detail == text for _, text in pending):
+            pending.insert(0, (label + " · " + task, detail))
     body += ('<section class="module queue"><div class="module-head"><h2>대기열</h2>'
              f'<span class="count">{len(pending)}</span></div>')
     if pending:
         body += '<ul>' + ''.join(f'<li><i>{glyph("wait")}</i><div><strong>{esc(label)}</strong>'
-                                 f'<p>{esc(detail)}</p></div></li>' for label, detail in pending) + '</ul>'
+                                 f'<div>{log_text(detail)}</div></div></li>' for label, detail in pending) + '</ul>'
     else:
         body += '<div class="quiet">' + glyph("check") + '<strong>대기 항목 없음</strong></div>'
+    resolved = [w for w in by_id.values() if w.get("resumed")]
+    if resolved:
+        body += '<details class="recent-waits"><summary>재개된 대기 기록 · ' + str(len(resolved)) + '건</summary>'
+        for w in reversed(resolved):
+            stamp = local_time(w.get("resumed_at", ""))
+            how = "승인 후 재개" if w.get("approved") else "재개"
+            body += f'<p>{esc(stamp)} · {esc(worker_label(w))} · {how}</p>' + log_text(w["resumed"])
+        body += '</details>'
     if upcoming:
         body += '<div class="upcoming"><strong>배정 예정</strong><ol>' + ''.join(
             '<li>' + esc(activity.AGENTS.get(s["agent"], s["agent"])) + '<small>' +
@@ -424,10 +689,10 @@ def overview(root, db, history, rows, query):
     records = []
     for w in sorted(by_id.values(), key=lambda w: w["time"], reverse=True):
         role = f'<strong id="{worker_anchor(w["id"])}">' + esc(worker_label(w)) + '</strong><small>' + esc(w["id"]) + '</small>'
-        records.append([role, tag(w["state"]), esc(activity.SKILLS.get(w["skill"], w["skill"]) or "—"),
+        records.append([role, tag(w.get("outcome", w["state"])), esc(activity.SKILLS.get(w["skill"], w["skill"]) or "—"),
                         esc(activity.RUNTIMES.get(w["runtime"], w["runtime"]) or "—"),
-                        log_text(w["detail"]), esc(local_time(w["time"]))])
-    body += table(["에이전트", "보고 상태", "스킬", "실행기", "최근 활동", "기록 시각"], records,
+                        outcome_note(w) or log_text(w["detail"]), esc(local_time(w["time"]))])
+    body += table(["에이전트", "보고 상태", "스킬", "실행기", "최근 활동 · 사유", "기록 시각"], records,
                   "선택한 실행에 배정된 에이전트 기록이 없습니다.") + '</section>'
     return page(root, "오케스트레이션", body, "/active", refresh=live)
 
@@ -447,10 +712,20 @@ def detail(root, run_id, run, events):
             f'<div class="actions"><a class="button" href="{esc(href("/run", run_id))}">새로고침</a>'
             f'<a class="button primary" href="{esc(href("/journal", run_id))}">Markdown 다운로드</a></div>')
     body += request_section(info["task"], title)
+    if run and run.get("implementation_plan"):
+        body += '<section class="panel"><h2>로컬 구현 계획</h2>' + table(
+            ["순서", "구현 스텝", "검증 방법"], [[str(i), esc(v["task"]), esc(v["verify"])]
+             for i,v in enumerate(run["implementation_plan"],1)], "") + "</section>"
     if links:
         anchors = [f'<a class="issue" href="{esc(url)}">{esc(label)}{" · 댓글" if "#issuecomment" in url else ""}</a>'
                    for url, label in links.items()]
         body += '<section class="related"><h2>관련 이슈</h2>' + " ".join(anchors) + '</section>'
+    by_id = monitor.blue_workers(events)
+    if run:
+        worker_outcomes(run, by_id, events)
+    timeline = stage_timeline(run, by_id) if run else ""
+    if timeline:
+        body += '<section class="panel"><h2>단계 실행 순서</h2>' + timeline + '</section>'
     body += '<section class="panel"><h2>실행 및 인계 구조</h2><ol class="tree">' + tree_html(tree) + '</ol></section>'
     if run and run.get("applied_policies"):
         body += '<section class="panel"><h2>반영된 정책</h2>'
@@ -539,7 +814,7 @@ def agents(root, db, history, query, number):
             location = w.get("location") or {}
             records.append([esc(stamp), esc(activity.AGENTS.get(role, role) or "세션"),
                             esc(activity.SKILLS.get(skill, skill) or "—"), esc(activity.RUNTIMES.get(runtime, runtime) or "—"),
-                            esc(w.get("state") or "—"), log_text(w.get("detail")),
+                            esc(workers.state_label(w.get("state") or "—")), log_text(w.get("detail")),
                             esc(workers.KINDS.get(w.get("kind"), "워커")) + "<small>" + esc(w.get("worker", "")) + "</small>",
                             esc(location.get("branch") or "—"), anchor("/run", run_id, run_id)])
         headers = ["기록 시각", "역할", "스킬", "실행기", "이벤트", "작업 내용", "워커", "브랜치", "실행 ID"]
@@ -595,6 +870,25 @@ def harness_task(root, history, key, number):
     return page(root, title, body + pager("/task", {"id": key}, number, max(len(agents), len(events)) > PAGE_SIZE) + "</section>")
 
 
+def knowledge_view(root, db, query, number):
+    rows = []
+    if db and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lessons'").fetchone():
+        rows = list(db.execute("SELECT id,project,run,status,data FROM lessons ORDER BY rowid DESC"))
+    q = query.get("q", "").casefold()
+    rows = [r for r in rows if not q or q in " ".join(r).casefold()]
+    start = (number-1)*PAGE_SIZE
+    visible = []
+    for key,project,run,state,data in rows[start:start+PAGE_SIZE]:
+        item = json.loads(data)
+        visible.append([esc(project), esc({"proposed":"검토 후보","accepted":"채택","dismissed":"제외"}[state]),
+                        esc(item["symptom"]), log_text(item["cause"]), log_text(item["evidence"]),
+                        log_text(item["prevention"]), anchor("/run", run, run), esc(key)])
+    title = "로컬 안티패턴"
+    body = heading(title) + search_form("/knowledge", query) + '<section class="panel">' + table(
+        ["프로젝트","상태","증상","원인","근거","예방 검사","실행","기록 ID"], visible, "기록된 안티패턴이 없습니다.")
+    return page(root,title,body+pager("/knowledge",query,number,start+PAGE_SIZE<len(rows))+"</section>","/knowledge")
+
+
 def sources_view(root, db, history, error):
     local = harness_history.database_path()
     if error:
@@ -632,7 +926,7 @@ def handler(root):
             self.send_response(200)
             self.send_header("Content-Type", mime + "; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'")
             self.send_header("X-Content-Type-Options", "nosniff")
             if filename:
                 self.send_header("Content-Disposition", 'attachment; filename="' + filename + '"')
@@ -649,6 +943,8 @@ def handler(root):
             try:
                 if url.path == "/dashboard.css":
                     return self.send(STYLE.read_text(encoding="utf-8"), "text/css")
+                if url.path == "/run-picker.js":
+                    return self.send(PICKER_SCRIPT.read_text(encoding="utf-8"), "text/javascript")
                 if runtime.is_symlink() or dbpath.is_symlink():
                     return self.send_error(403)
                 if url.path == "/archive":
@@ -658,11 +954,15 @@ def handler(root):
                         return self.send_error(404)
                     content = '<a class="crumb" href="/history">← 실행 목록</a><section class="panel"><pre>' + esc(path.read_text(encoding="utf-8")) + '</pre></section>'
                     return self.send(page(root, key, content), "text/html")
-                query = {k: v[0] for k, v in parse_qs(url.query).items() if k in {"q", "source", "state", "page", "live", "run"}}
+                query = {k: v[0] for k, v in parse_qs(url.query).items() if k in {"q", "source", "state", "page", "live", "run", "field", "project", "scope"}}
                 number = min(10000000, max(1, int(query.pop("page", "1"))))
+                if url.path.startswith("/profile/"):
+                    return self.send(profile_view(root, url.path[len("/profile/"):], query, number), "text/html")
                 with ExitStack() as stack:
                     db = (stack.enter_context(closing(sqlite3.connect(dbpath.as_uri() + "?mode=ro", uri=True)))
                           if dbpath.is_file() else None)
+                    if url.path == "/knowledge":
+                        return self.send(knowledge_view(root, db, query, number), "text/html")
                     if url.path in {"/", "/active", "/history", "/agents", "/mcp", "/task", "/sources"}:
                         error = ""
                         try:
@@ -683,7 +983,7 @@ def handler(root):
                             rows = workspace_rows(root, db, runtime, history)
                             legacy_search = url.path == "/" and any(k in query for k in ("q", "state", "source"))
                             if url.path == "/history" or legacy_search:
-                                view = index(root, rows, query, number)
+                                view = index(root, rows, query, number, db)
                             else:
                                 view = overview(root, db, history, rows, query)
                         if error and url.path != "/sources":

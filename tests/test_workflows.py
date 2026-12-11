@@ -1,6 +1,7 @@
 import json
 import os
 import select
+import sqlite3
 from pathlib import Path
 import subprocess
 import sys
@@ -21,6 +22,8 @@ with log.open("a") as f:
 queue = Path(os.environ["RESPONSES"])
 items = json.loads(queue.read_text())
 item = items.pop(0)
+if "implementation_design" in context["step"] and item.get("status") == "ok":
+    item.setdefault("flags", {"implementation_design": False, "implementation_plan": False})
 queue.write_text(json.dumps(items))
 if "edit" in item:
     Path(context["policy"]["source"]).write_text(item.pop("edit"))
@@ -146,7 +149,8 @@ class WorkflowTest(unittest.TestCase):
 
     def test_orca_brief_and_all_workflow_definitions(self):
         names = json.loads(self.call("list").stdout)
-        self.assertEqual(len(names), 8)
+        self.assertEqual(set(names), {"feature-request", "policy-change", "technical-change", "implementation",
+                                      "bug-fix", "decision-resolution", "issue-create", "recovery", "investigation"})
         for name in names:
             self.assertTrue(json.loads(self.call("show", name).stdout))
         brief = json.loads(self.call("brief", "policy-change", "--step", "policy", "--topic", "환불").stdout)
@@ -298,7 +302,7 @@ if role == 'qa':
     lock.touch(exist_ok=False)
     time.sleep(.35)
     lock.unlink()
-print(json.dumps(dict(status='ok',summary='done',route='implementation',evidence=['checked'])))
+print(json.dumps(dict(status='ok',summary='done',route='implementation',flags=dict(implementation_design=False,implementation_plan=False),evidence=['checked'])))
 """
         for name in ["claude", "codex"]:
             (self.trace.parent / name).write_text(runner)
@@ -315,6 +319,29 @@ print(json.dumps(dict(status='ok',summary='done',route='implementation',evidence
         self.assertNotEqual(first["directory"], second["directory"])
         for run in [first, second]:
             self.assertIn("공용 QA 환경 확보 · dev", self.call("journal", run["id"]).stdout)
+
+    def test_rework_escalation_requires_approval_including_legacy_waits(self):
+        self.responses(answer(), *[a for _ in range(4) for a in (answer(), answer("rework"))])
+        run = json.loads(self.call("start", "implementation", "--task", "리뷰 재작업").stdout)
+        self.assertEqual(run["state"], "waiting")
+        self.assertTrue(run["approval"])
+        key = run["id"]
+        self.assertIn("질문 전달 대기", self.call("journal", key).stdout)
+        before = self.trace.read_text()
+        for legacy in (False, True):
+            if legacy:
+                with sqlite3.connect(self.root / ".blue-harness/runtime/workflows.sqlite3") as db:
+                    db.execute("UPDATE runs SET data=json_remove(data,'$.approval') WHERE id=?", (key,))
+            blocked = self.call("resume", key, "--answer", "상위 세션 검사 통과", check=False)
+            self.assertNotEqual(blocked.returncode, 0)
+            self.assertIn("--approve", blocked.stderr)
+            self.assertEqual(self.trace.read_text(), before)
+            self.assertTrue(json.loads(self.call("status", key).stdout)["resume_requires_approval"])
+        self.responses(answer(), answer(evidence=["tests passed"]))
+        resumed = json.loads(self.call("resume", key, "--approve", "--answer", "재리뷰 승인").stdout)
+        self.assertEqual(resumed["state"], "completed")
+        history = json.loads(self.call("status", key).stdout)["history"]
+        self.assertTrue(next(item for item in history if item["status"] == "user")["approved"])
 
     def test_worktree_rework_and_qa_evidence(self):
         subprocess.run(["git", "init", "-q"], cwd=self.app, check=True)
@@ -395,7 +422,7 @@ print(json.dumps(data))
         self.assertIn("정책 인계 수신 · 14일", tree)
         self.assertIn("demo/project#9", tree)
         timeline = saved.split("## 실행 순서", 1)[1].split("## 단계 결과", 1)[0]
-        order = ["개발 에이전트", "대기 · decision", "사용자 정책 결정 승인 · 환불 · 14일",
+        order = ["개발 에이전트", "결정 필요", "사용자 정책 결정 승인 · 환불 · 14일",
                  "정책 원본 편집 에이전트", "리뷰 에이전트", "GitHub 결정 댓글 확인",
                  "개발 에이전트", "리뷰 에이전트", "품질 검증 에이전트"]
         offset = 0
@@ -470,6 +497,46 @@ print(json.dumps(dict(obj,id=identifier,created_at='2026-12-08T10:00:00Z')))
         done = json.loads(self.call("resume", run["id"], "--approve", "--answer", "기존 구현 방식 유지").stdout)
         self.assertEqual(done["state"], "completed")
         self.assertTrue(all(json.loads(line)[1] == str(self.app) for line in self.trace.read_text().splitlines()))
+
+    def test_investigation_finishes_without_implementation(self):
+        brief = json.loads(self.call("brief", "investigation", "--step", "diagnose").stdout)
+        self.assertEqual((brief["agent"], brief["skill"], brief["readonly"]),
+                         ("bug-analysis", "root-cause-analysis", True))
+        self.responses(answer())
+        run = json.loads(self.call("start", "investigation", "--task", "CI 원인만 조사").stdout)
+        self.assertEqual(run["state"], "completed")
+        self.assertEqual(len(self.trace.read_text().splitlines()), 1)
+
+    def test_project_plan_and_accepted_lessons_reach_next_local_worker(self):
+        plan = [dict(task="요청 형식 적용", verify="경계 입력 확인")]
+        lesson = dict(symptom="중복 요청", cause="키 누락", evidence="중복 입력 회귀 테스트", prevention="키 재전송 검사")
+        self.responses(answer(flags={"implementation_design": True, "implementation_plan": False}),
+                       answer(), answer(plan=plan), answer(), answer(), answer(evidence=["통과"], antipatterns=[lesson]))
+        result = json.loads(self.call("start", "implementation", "--project", "app", "--task", "API 변경").stdout)
+        state = json.loads(self.call("status", result["id"]).stdout)
+        self.assertEqual(state["implementation_plan"], plan)
+        self.assertEqual([v["step"] for v in state["history"]][:4],
+                         ["preflight", "implementation-design", "implementation-plan", "implement"])
+        entries = json.loads(self.call("knowledge", "list", "--project", "app").stdout)
+        self.assertEqual(entries[0]["status"], "proposed")
+        self.assertEqual(json.loads(self.call("knowledge", "list", "--project", "product").stdout), [])
+        self.call("knowledge", "accept", entries[0]["id"], "--project", "app")
+        self.responses(answer())
+        self.call("start", "investigation", "--project", "app", "--task", "재현")
+        context = json.loads(self.trace.read_text().splitlines()[-1])[2]
+        self.assertEqual(context["verified_antipatterns"][0]["prevention"], lesson["prevention"])
+
+    def test_approval_visible_only_after_delivery(self):
+        self.responses(answer("decision", question="누가 수정합니까?", options=["대표", "모두"]))
+        command = self.call("start", "implementation", "--project", "app", "--task", "수정 권한")
+        result = json.loads(command.stdout)
+        key = result["id"]
+        self.assertIn("A. 대표", result["approval_request"])
+        self.assertIn("질문 전달 대기", self.call("journal", key).stdout)
+        self.assertNotEqual(self.call("question-shown", key, "--request-id", "stale", check=False).returncode, 0)
+        self.call("question-shown", key, "--request-id", result["request_id"])
+        self.assertIn("사람 승인 요청", self.call("journal", key).stdout)
+        self.assertNotEqual(self.call("resume", key, "--answer", "대표", check=False).returncode, 0)
 
     def test_feature_technical_bug_and_recovery(self):
         for name, responses in (

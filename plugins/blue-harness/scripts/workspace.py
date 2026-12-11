@@ -297,7 +297,8 @@ def policy_entry(root, index, entry):
             "related": related, "documents": profile.get("documents", {})}
 
 
-def initialize(root):
+def initialize(root, github=False):
+    import inventory
     config = ownership(root)
     index = discover(root, config.get("projects", {}))
     for entry in config.get("policies", {}).values():
@@ -308,6 +309,8 @@ def initialize(root):
     path = directory / INDEX
     if path.is_symlink():
         raise ValueError(f"상태 파일이 심볼릭 링크입니다: {path}")
+    old = read_object(path) if path.exists() else {}
+    index["inventory"] = inventory.scan(root, index, config, github, old.get("inventory", {}).get("github", {}))
     data = json.dumps(index, ensure_ascii=False, indent=2) + "\n"
     file = tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False, encoding="utf-8")
     temp = Path(file.name)

@@ -15,7 +15,8 @@
 | [policy · 정책 원본 편집 에이전트](plugins/blue-harness/agents/policy.md) | 승인된 규칙을 소유 프로젝트의 원본에 반영한다. | “확정한 환불 기한을 REFUND-01 원본에 반영해 줘.” | 정책 변경 흐름에서 영향 분석을 마치고 원본을 편집할 때 |
 | [architect · 기술 설계 에이전트](plugins/blue-harness/agents/architect.md) | API·데이터·플랫폼 계약과 호환성을 설계한다. | “기존 앱도 호환되도록 주문 API 변경안을 설계해 줘.” | 기술 변경의 영향 분석·설계 단계, 또는 기능·정책 변경의 영향 분석에서 설계 수정이 필요하다고 판정했을 때 |
 | [planner · 작업 계획 에이전트](plugins/blue-harness/agents/planner.md) | 남은 작업을 팀의 Plan·Step이나 이슈 체크리스트로 나눈다. | “승인된 설계에서 남은 작업만 이슈 단위로 나눠 줘.” | 신규 기능 계획 작성, 필요한 정책 변경 계획 갱신, 기능·정책·기술 변경 리뷰 후 이슈 초안 작성, 복구 점검 후 재개 계획 작성 |
-| [preflight · 구현 전 점검 에이전트](plugins/blue-harness/agents/preflight.md) | 현재 동작과 선행 조건을 확인해 착수 가능 여부를 판정한다. | “이미 구현된 범위와 착수 전에 막힌 부분을 확인해 줘.” | 구현 착수 전, 버그 수정의 재현 단계, 중단된 작업의 복구 점검 단계 |
+| [bug-analysis · 버그 분석 에이전트](plugins/blue-harness/agents/bug-analysis.md) | 요청·실행 기록과 실제 처리 경로를 대조해 원인과 재현 근거를 인계한다. | “CI가 실패한 원인만 조사해 줘.” | 원인 조사 또는 버그 수정의 첫 단계 |
+| [preflight · 구현 전 점검 에이전트](plugins/blue-harness/agents/preflight.md) | 현재 동작과 선행 조건을 확인해 착수 가능 여부를 판정한다. | “이미 구현된 범위와 착수 전에 막힌 부분을 확인해 줘.” | 구현 착수 전, 중단된 작업의 복구 점검 단계 |
 | [developer · 개발 에이전트](plugins/blue-harness/agents/developer.md) | 승인된 작업을 구현·검사하고 리뷰에 넘긴다. | “승인된 주문 취소 Step을 구현하고 검사해 줘.” | 구현 전 점검에서 남은 작업이 있을 때, 또는 리뷰·QA가 수정을 요청해 구현 단계로 돌아올 때 |
 | [implementer · 단일 작업 구현 에이전트](plugins/blue-harness/agents/implementer.md) | 단일 요청의 선행 점검·수정·검증을 맡는다. | “implementer로 이 입력 오류 하나만 수정하고 테스트해 줘.” | 역할을 지정한 단일 호출에서 실행된다. 기본 구현 워크플로우의 구현 담당은 developer다. |
 | [reviewer · 리뷰 에이전트](plugins/blue-harness/agents/reviewer.md) | 변경을 독립 검토해 결함·재현 조건·재작업 여부를 보고한다. | “현재 변경분을 리뷰하고 회귀 위험을 짚어 줘.” | 구현 흐름에서 QA 직전에 코드를 검토할 때, 또는 신규 기능·정책·기술 변경에서 이슈 초안을 쓰기 전에 문서를 검토할 때 |
@@ -86,7 +87,8 @@
 | [feature-request · 신규 기능 기획](plugins/blue-harness/workflows/feature-request.json) | 새 기능의 영향·요구사항을 확인하고 필요한 설계와 계획을 작성한 뒤 문서 리뷰와 이슈 초안으로 이어간다. |
 | [policy-change · 정책 변경](plugins/blue-harness/workflows/policy-change.json) | 영향 분석 → 정책 원본 수정 → 필요한 설계·계획 및 인수 조건 반영 → 리뷰 → 후속 이슈 초안 순으로 진행한다. |
 | [technical-change · 기술 설계 변경](plugins/blue-harness/workflows/technical-change.json) | 기술 변경의 호환성과 영향을 조사한 뒤 설계 반영, 리뷰, 후속 작업 정리를 진행한다. |
-| [implementation · 구현](plugins/blue-harness/workflows/implementation.json) | 구현 전 점검 → 구현·검사 → 독립 리뷰 → QA 순으로 진행하고 재작업 요청을 구현 단계에 돌려보낸다. |
+| [implementation · 구현](plugins/blue-harness/workflows/implementation.json) | 구현 전 점검 → 필요한 API·로직 설계와 로컬 구현 계획 → 구현·검사 → 독립 리뷰 → QA 순으로 진행하고 재작업 요청을 구현 단계에 돌려보낸다. |
+| [investigation · 원인 조사](plugins/blue-harness/workflows/investigation.json) | 버그 분석 에이전트가 읽기 전용으로 원인과 검증 방법을 보고하면 종료한다. |
 | [bug-fix · 버그 수정](plugins/blue-harness/workflows/bug-fix.json) | 결함의 재현 조건과 기대 동작을 확인한 뒤 구현 워크플로우를 실행한다. |
 | [decision-resolution · 사용자 결정 반영](plugins/blue-harness/workflows/decision-resolution.json) | 선택지를 정리해 사용자 결정을 기다리고, 승인된 답을 같은 실행의 정책 변경 단계에 넘긴다. |
 | [recovery · 중단 작업 복구](plugins/blue-harness/workflows/recovery.json) | 중단된 실행의 기록과 작업 트리를 대조해 어느 단계부터 재개할지 정리한다. |
@@ -135,3 +137,19 @@
 | `.blue-harness/runtime/workflows.sqlite3` | 로컬 워크플로우의 실행 상태·단계별 결과·사용자 결정·이벤트와 알림 설정을 저장한다. |
 | `.blue-harness/runtime/worktrees/<실행ID>/` | `--worktree`로 실행한 작업의 독립 Git 작업 트리가 놓인다. |
 | `.codex/agents/blue_*.toml` | `register-codex`로 프로젝트에 직접 등록한 Codex 네이티브 에이전트 정의를 담는다. |
+
+## 공유 대화의 구성과 플러그인 대응
+
+[역할·워크플로우 대화](https://chatgpt.com/share/6b16b221-82a0-83ec-a22a-ffab9de93775)와 [진단·프로젝트 적용 대화](https://chatgpt.com/share/6b1c0fd2-3184-83e8-b28f-2ac4c0b9a320)의 제안을 CLI에서 찾을 때는 다음 진입점을 사용한다.
+
+| 대화에서 제안한 업무 | Blue Harness에서 실행되는 구성 |
+| --- | --- |
+| 오케스트레이터, 라우터, 기획, 설계, 계획, 사전 점검, 개발, 리뷰, QA | 호스트 세션의 orchestrate, 역할별 router·specification·architect·planner·preflight·developer·reviewer·qa. Orca 세션은 orca-workflow로 배정한다. |
+| 서비스·CI 실패, 업무 데이터 불일치 조사 | [원인 분석 스킬](plugins/blue-harness/skills/root-cause-analysis/SKILL.md). investigation은 보고 후 종료하고 bug-fix는 구현과 회귀 확인까지 이어 간다. |
+| 프로젝트·관례 탐색, 요구사항·문맥 수집, 작업 분해 | init의 프로젝트 목록·문서 탐색, impact-analysis, plan-generation과 프로젝트별 규칙 |
+| 이슈 분류·중복 확인, PR 설명과 독립 리뷰 | router, issue-management의 열린 이슈 대조, pr-review의 본문 초안·리뷰 경로 |
+| 브라우저·회귀 검증, 리팩터링, 문서 동기화 | qa-testing과 프로젝트 검사 명령, implementation의 변경분 리뷰, technical-change와 documentation-update |
+| 세션 인계와 지식 정리 | activity에서 해당 Run의 결정·재현 조건·근거·다음 단계를 추출한다. 데이터는 해당 프로젝트 작업일지를 기준으로 한다. |
+| 서버 진단·외부 연동 예시 | 프로젝트에서 이미 제공한 진단 수단을 이용한다. 전용 클라우드 로그 수집기, 서버 설치 에이전트, Discord 게이트웨이는 제공하지 않는다. |
+
+워크스페이스 구성 요약은 inventory.py가 init에서 생성한다. knowledge.py는 실행 근거가 있는 안티패턴 후보와 채택 이력을 프로젝트별로 관리한다.

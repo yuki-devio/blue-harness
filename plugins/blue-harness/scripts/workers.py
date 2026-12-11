@@ -43,8 +43,15 @@ def message(worker, state, detail="", **extra):
     return PREFIX + json.dumps(data, ensure_ascii=False)
 
 
+def state_label(state):
+    if state.startswith("재작업 → "):
+        return "자동 " + state
+    return {"대기 · decision": "결정 필요", "대기 · blocked": "차단",
+            "재작업 확인 필요": "재작업 확인 대기"}.get(state, state)
+
+
 def render(data, assignment, steps, agents, runtimes):
-    state = data["state"]
+    state = state_label(data["state"])
     step = steps.get(data.get("step"), data.get("step"))
     header = (f"{step} 단계 · " if step else "") + state
     lines = [header]

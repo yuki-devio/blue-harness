@@ -157,6 +157,7 @@ def main():
     init = commands.add_parser("init", help="지정 폴더 아래의 프로젝트와 정책 문서 후보 분석")
     init.add_argument("folder", nargs="?", default=".")
     init.add_argument("--scan-only", action="store_true", help="모델 호출 없이 프로젝트 목록만 갱신")
+    init.add_argument("--github", action="store_true", help="로컬 재스캔 시 GitHub 라벨과 최근 이슈를 읽어 갱신")
     init.add_argument("--runtime", choices=RUNTIMES, help="분석에 사용할 CLI")
     lookup = commands.add_parser("policy-target", help="등록된 정책의 작업 위치와 원본 확인")
     lookup.add_argument("--topic", required=True)
@@ -197,7 +198,7 @@ def main():
                 return status
             if not (workspace.state_dir(directory) / "ownership.json").is_file():
                 raise ValueError("분석 결과 ownership.json이 없습니다. 실행기의 쓰기 권한과 출력을 확인하세요.")
-        index = workspace.initialize(directory)
+        index = workspace.initialize(directory, github=args.github or not args.scan_only)
         print(json.dumps(index, ensure_ascii=False, indent=2))
         return 0
     catalog_root = workspace.find_root(Path.cwd())
