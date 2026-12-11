@@ -151,13 +151,42 @@ def heading(body, default):
                  if line.startswith("# ") and line[2:].strip()), default)
 
 
+def conventions(root, project):
+    """Index filenames only, including repository conventions inherited by nested packages."""
+    groups = {
+        "instructions": ("AGENTS.md", "CLAUDE.md", "CONTRIBUTING*", ".github/CONTRIBUTING*"),
+        "issue_templates": (".github/ISSUE_TEMPLATE/*", ".github/ISSUE_TEMPLATE.md"),
+        "pr_templates": (".github/PULL_REQUEST_TEMPLATE*", ".github/pull_request_template.md",
+                         ".github/PULL_REQUEST_TEMPLATE/*", "docs/pull_request_template.md"),
+        "ci": (".github/workflows/*.yml", ".github/workflows/*.yaml", ".gitlab-ci.yml", "Jenkinsfile"),
+    }
+    found = {}
+    for directory in (project, *project.parents):
+        for group, patterns in groups.items():
+            for pattern in patterns:
+                for path in sorted(directory.glob(pattern)):
+                    if path.is_file() and path.resolve() == path:
+                        found.setdefault(group, []).append(path.relative_to(root).as_posix())
+        if directory == root or (directory / ".git").exists():
+            break
+    return found
+
+
+def profile(root, owner):
+    index = state_dir(root) / INDEX
+    if index.is_file():
+        return next((p for p in read_object(index)["projects"] if root / p["path"] == owner), {})
+    return {}
+
+
 def discover(root, extra):
     boundaries, evidence, docs, worktrees, flutter, review = scan(root, extra)
     projects = {}
     for path in sorted(boundaries):
         key = path.relative_to(root).as_posix()
         technologies = ["Flutter", "Dart"] if path in flutter else []
-        projects[key] = dict(path=key, description="", roles=[], technologies=technologies, evidence=[])
+        projects[key] = dict(path=key, description="", roles=[], technologies=technologies, evidence=[],
+                             conventions=conventions(root, path))
     signals = {key: [] for key in projects}
     for path in evidence:
         owner = owner_of(path.parent, boundaries)

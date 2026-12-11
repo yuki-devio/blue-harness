@@ -87,6 +87,7 @@ def arguments(commands):
     start.add_argument("--topic", help="정책 원본 키")
     start.add_argument("--project", help="작업 프로젝트의 워크스페이스 상대 경로")
     start.add_argument("--worktree", action="store_true", help="대상 저장소 HEAD에서 별도 브랜치와 작업 트리 생성")
+    start.add_argument("--qa-resource", help="같은 워크스페이스에서 순차 검증할 공용 QA 환경 이름")
     start.add_argument("--publish-issue", action="store_true", help="이슈 초안 다음에 GitHub 게시 실행")
     start.add_argument("--issue-url", help="정책 변경을 기록할 기존 작업 이슈 URL")
     start.add_argument("--issue-project", help="이슈 대상 프로젝트의 워크스페이스 상대 경로")
@@ -182,12 +183,13 @@ def record(db, root, run, message, worker_result=False):
 
 
 @contextmanager
-def lock(root, key):
+def lock(root, key, *, shared=False, wait=False):
     name = hashlib.sha256(key.encode()).hexdigest() + ".lock"
     path = workspace.state_dir(root) / "runtime" / name
     with path.open("a") as file:
         try:
-            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+            fcntl.flock(file, mode if wait else mode | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValueError("이미 해당 실행 또는 프로젝트에서 워크플로우를 실행 중입니다.")
         yield
@@ -303,7 +305,7 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
     routing = role == "router" and run["workflow"] == "auto"
     owner, policy = destination(root, run)
     folder = owner if routing else checkout(root, run, owner)
-    if folder not in held:
+    if not routing and folder not in held:
         locks.enter_context(lock(root, "project:" + str(folder)))
         held.add(folder)
     if policy:
@@ -315,15 +317,13 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
     run.update(state="running", directory=str(folder), current=dict(step=step["id"], agent=role, skill=skill, runtime=runtime))
     role_text = (PLUGIN / "agents" / (role + ".md")).read_text(encoding="utf-8")
     skill_text = (PLUGIN / "skills" / skill / "SKILL.md").read_text(encoding="utf-8") if skill else ""
-    profile = {}
-    index = workspace.state_dir(root) / workspace.INDEX
-    if index.is_file():
-        data = workspace.read_object(index)
-        profile = next((p for p in data["projects"] if root / p["path"] == owner), {})
+    profile = workspace.profile(root, owner)
     context = dict(task=run["task"], step=step["task"], project=profile, topic=run["topic"],
                    policy=policy, workspace=str(root), working_directory=str(folder), prior=run["history"])
     if run.get("applied_policies"):
         context["applied_policies"] = run["applied_policies"]
+    if role == "qa" and run.get("qa_resource"):
+        context["qa_resource"] = run["qa_resource"]
     if run.get("work_issue"):
         context["work_issue"] = run["work_issue"]
     target = owner
@@ -333,6 +333,7 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
         if run["flags"].get("publish_issue") or (workspace.state_dir(target) / "issues.json").is_file():
             context["issue_format"] = fmt
             context["issue_project"] = str(target)
+            context["issue_conventions"] = workspace.profile(root, target).get("conventions", {})
     project_rules = rules.resolve(target, role, skill, run["workflow"], step["id"])
     if project_rules:
         context["project_rules"] = project_rules
@@ -487,7 +488,17 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                 run["cursor"] += 1
                 record(db, root, run, issues.publication_note(db, "local:" + run["id"], issue))
                 continue
-            result = execute_step(db, root, run, step, invoke, settings, locks, held)
+            with ExitStack() as stage_locks:
+                if step["agent"] == "router" and run["workflow"] == "auto":
+                    owner, _ = destination(root, run)
+                    stage_locks.enter_context(lock(root, "project:" + str(owner), shared=True))
+                if step["agent"] == "qa" and run.get("qa_resource"):
+                    resource = run["qa_resource"]
+                    run.update(state="running", current=dict(step=step["id"], resource=resource))
+                    record(db, root, run, "공용 QA 환경 사용 순서 대기 · " + resource)
+                    stage_locks.enter_context(lock(root, "qa:" + resource, wait=True))
+                    record(db, root, run, "공용 QA 환경 확보 · " + resource)
+                result = execute_step(db, root, run, step, invoke, settings, locks, held)
             status, detail = result["status"], result["summary"]
             item = dict(step=step["id"], status=status, summary=detail)
             if step["agent"] == "qa" and status == "ok":
@@ -581,6 +592,7 @@ def command(args, root, default_project, invoke, settings):
             brief["destination"] = workspace.target(root if (root / workspace.STATE / workspace.INDEX).is_file() else None,
                                                     args.topic)
             owner = Path(brief["destination"]["project"])
+        brief["project"] = workspace.profile(root, owner)
         if "agent" in step:
             brief["runtime"] = provider(root, owner, step["agent"], args.host, bool(args.topic), settings)
         target = owner
@@ -588,6 +600,7 @@ def command(args, root, default_project, invoke, settings):
             target = workspace.local_path(root, args.issue_project, directory=True) if args.issue_project else owner
             brief["issue_project"] = target.relative_to(root).as_posix()
             brief["issue_format"] = issues.issue_format(target)
+            brief["issue_conventions"] = workspace.profile(root, target).get("conventions", {})
         if "agent" in step:
             project_rules = rules.resolve(target, step["agent"], step.get("skill"), args.name, step["id"])
             if project_rules:
@@ -710,6 +723,8 @@ def command(args, root, default_project, invoke, settings):
                        task=args.task, steps=[ROUTE] if args.name == "auto" else steps(args.name),
                        project=project, isolate=args.worktree, history=[], cursor=0, flags={},
                        state="ready", current=None, reworks=0, reason="")
+            if args.qa_resource:
+                run["qa_resource"] = args.qa_resource.strip()
             if args.issue_url:
                 issues.linked_issue(args.issue_url)
                 run["work_issue"] = args.issue_url.rstrip("/")

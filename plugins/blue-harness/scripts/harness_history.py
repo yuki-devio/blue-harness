@@ -1,0 +1,67 @@
+"""Read the local ai-dev-kit database using its project boundaries and public record fields."""
+from contextlib import contextmanager, closing
+from datetime import datetime
+import os
+from pathlib import Path
+import sqlite3
+import time
+
+
+def database_path():
+    return Path(os.environ.get("HARNESS_HOME") or Path.home() / ".local/state/ai-dev-kit").expanduser().absolute() / "harness.sqlite"
+
+
+@contextmanager
+def open_database():
+    path = database_path()
+    if not path.is_file():
+        yield None
+        return
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        db.row_factory = sqlite3.Row
+        yield db
+
+
+def timestamp(ms):
+    return datetime.fromtimestamp(ms / 1000).strftime("%Y-%m-%d %H:%M:%S") if ms else ""
+
+
+class History:
+    def __init__(self, db, root):
+        self.db = db
+        self.tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")} if db else set()
+        self.params = {"root": str(root), "prefix": str(root).rstrip("/") + "/"}
+
+    def select(self, required, query, **values):
+        if not {"projects", *required} <= self.tables:
+            return []
+        scope = """WITH scoped AS (SELECT id,path FROM projects WHERE path=:root
+                   OR substr(path,1,length(:prefix))=:prefix) """
+        return self.db.execute(scope + query, {**self.params, **values}).fetchall()
+
+    def tasks(self, key=None):
+        return self.select(["tasks"], """SELECT t.id,t.title,t.engine,t.stage,t.status,t.updated,p.path
+            FROM tasks t JOIN scoped p ON p.id=t.project WHERE (:key IS NULL OR t.id=:key)
+            ORDER BY t.updated DESC,t.id""", key=key)
+
+    def agents(self, needle, offset, limit, key=None):
+        return self.select(["tasks", "agent_runs"], """SELECT a.id,a.task,a.role,a.engine,a.state,a.started,
+            a.ended,a.objective,t.title FROM agent_runs a JOIN tasks t ON t.id=a.task JOIN scoped p ON p.id=t.project
+            WHERE (:key IS NULL OR t.id=:key)
+            AND instr(lower(t.title||' '||t.id||' '||a.role||' '||a.engine||' '||a.objective),lower(:q))>0
+            ORDER BY a.started DESC,a.id DESC LIMIT :n OFFSET :i""", key=key, q=needle, i=offset, n=limit)
+
+    def events(self, key, offset, limit):
+        return self.select(["tasks", "events"], """SELECT e.at,e.kind,e.detail FROM events e
+            JOIN tasks t ON t.id=e.task JOIN scoped p ON p.id=t.project WHERE t.id=:key
+            ORDER BY e.id DESC LIMIT :n OFFSET :i""", key=key, i=offset, n=limit)
+
+    def clients(self):
+        return self.select(["mcp_clients"], """SELECT p.path,c.client,max(c.seen) seen,max(c.last_call) last_call,
+            max(c.ended IS NULL AND c.seen>:cutoff) connected FROM mcp_clients c JOIN scoped p ON p.id=c.project
+            GROUP BY p.id,c.client ORDER BY connected DESC,seen DESC""", cutoff=int(time.time() * 1000) - 45000)
+
+    def servers(self, offset, limit):
+        return self.select(["agent_mcp", "tasks"], """SELECT m.server,m.engine,m.status,m.tool,m.observed,t.id,t.title
+            FROM agent_mcp m JOIN tasks t ON t.id=m.task JOIN scoped p ON p.id=t.project
+            ORDER BY m.observed DESC,m.task,m.engine,m.server LIMIT :n OFFSET :i""", i=offset, n=limit)

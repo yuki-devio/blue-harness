@@ -12,3 +12,5 @@ description: 프로젝트의 이슈 작성 규칙·제목·본문·라벨 양식
 게시 결과에는 GitHub가 발급한 번호와 URL을 그대로 보고한다. 같은 요청 재시도에는 같은 실행 ID를 유지한다.
 
 예를 들어 `{"title":"[{{kind}}] {{title}}","body":"## 재현\n{{steps}}","labels":["team:app","type:{{kind}}"]}`를 사용하면 초안의 fields에 kind, title, steps를 넣는다. 저장소의 GitHub origin을 따르거나 repository에 OWNER/REPO를 명시한다.
+
+issue_conventions 또는 대상 project.conventions의 issue_templates와 해당 저장소의 유사 이슈를 확인한다. 새 게시 전 같은 증상·인수 조건의 열린 이슈가 있는지 조회하고 후보 URL을 보고한다. 내부 작업 유형을 GitHub 라벨로 자동 변환하지 않는다. 프로젝트에서 사용하는 라벨과 양식만 적용하며, 명시한 사용자 양식과 저장소 규칙이 충돌하면 초안에 차이를 기록한다.

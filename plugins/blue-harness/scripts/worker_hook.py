@@ -75,7 +75,7 @@ def report(event):
     observer = json.loads(os.environ.get("BLUE_HARNESS_OBSERVER") or "{}")
     native = event.get("agent_id")
     name = event.get("tool_name", "")
-    if not native and not observer and name not in {"Agent", "Task", "spawn_agent"}:
+    if not native and not observer and name not in {"Agent", "Task", "spawn_agent"} and not name.startswith("mcp__"):
         return
     directory = Path(event["cwd"]).resolve()
     loc = workers.location(directory)
@@ -101,7 +101,7 @@ def report(event):
     # The caller receives no stdout, permission decision, or additional instructions.
     db = workflow.database(root)
     try:
-        activity.external_event(db, run_id, source, workers.message(worker, phase, detail, location=loc), quiet=True)
+        activity.external_event(db, run_id, source, workers.message(worker, phase, detail, location=loc, tool=name), quiet=True)
     finally:
         db.close()
 

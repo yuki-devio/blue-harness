@@ -104,6 +104,7 @@
 | [workers.py](plugins/blue-harness/scripts/workers.py) | 워커 종류와 담당 작업, 실제 Git 워크트리·브랜치를 터미널에 표시한다. |
 | [pull_requests.py](plugins/blue-harness/scripts/pull_requests.py) | 리뷰 범위와 PR 커밋을 대조하고 지정한 PR에 요약 댓글 또는 줄별 리뷰를 게시한다. |
 | [dashboard.py](plugins/blue-harness/scripts/dashboard.py) | 워크스페이스 실행 목록, 에이전트 배정·정책 인계 상세, 이슈와 Markdown 작업일지를 로컬 브라우저에 표시한다. |
+| [harness_history.py](plugins/blue-harness/scripts/harness_history.py) | 로컬 하네스 DB에서 현재 워크스페이스에 등록된 프로젝트의 작업, 에이전트, MCP 기록을 읽는다. |
 | [activity.py](plugins/blue-harness/scripts/activity.py) | SQLite 이벤트를 터미널로 중계하고 실행별 Markdown 작업일지를 출력한다. |
 | [workflow.py](plugins/blue-harness/scripts/workflow.py) | 로컬 단계를 실행·기록·재개하고, Orca가 사용할 단계 지침과 진행 알림을 제공한다. |
 | [플러그인 AGENTS.md](plugins/blue-harness/AGENTS.md) | 설치된 하네스가 여러 프로젝트에서 따를 소유권·문서 편집·승인·검증 규칙을 정의한다. |

@@ -263,6 +263,59 @@ class WorkflowTest(unittest.TestCase):
                          "cancelled")
         self.assertNotEqual(self.call("resume", blocked["id"], "--answer", "retry", check=False).returncode, 0)
 
+    def test_independent_routes_overlap_and_shared_qa_serializes(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        subprocess.run(["git", "init", "-q"], cwd=self.app, check=True)
+        template = self.app / ".github/ISSUE_TEMPLATE/bug.md"
+        template.parent.mkdir(parents=True)
+        template.write_text("# 팀 결함 양식")
+        subprocess.run(["git", "add", "."], cwd=self.app, check=True)
+        subprocess.run(["git", "-c", "user.name=Harness", "-c", "user.email=test@example.invalid",
+                        "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"], cwd=self.app, check=True)
+        subprocess.run([sys.executable, str(CLI), "init", "--scan-only", "."], cwd=self.root,
+                       check=True, stdout=subprocess.DEVNULL)
+        brief = json.loads(self.call("brief", "implementation", "--step", "qa", "--project", "app").stdout)
+        self.assertEqual(brief["project"]["conventions"]["issue_templates"], ["app/.github/ISSUE_TEMPLATE/bug.md"])
+        runner = """#!/usr/bin/env python3
+import json, os, sys, time
+from pathlib import Path
+context = next(json.loads(x) for x in sys.stdin if x.startswith('{"task":'))
+role = json.loads(os.environ['BLUE_HARNESS_OBSERVER'])['worker']['role']
+base = Path(os.environ['TRACE']).parent
+task = context['task']
+if role in ('router','reviewer'):
+    (base / (role + task)).touch()
+    for _ in range(200):
+        if all((base / (role + t)).exists() for t in ('first', 'second')):
+            break
+        time.sleep(.025)
+    else:
+        sys.exit(2)
+if role == 'qa':
+    assert context['qa_resource'] == 'dev'
+    lock = base / 'qa-busy'
+    lock.touch(exist_ok=False)
+    time.sleep(.35)
+    lock.unlink()
+print(json.dumps(dict(status='ok',summary='done',route='implementation',evidence=['checked'])))
+"""
+        for name in ["claude", "codex"]:
+            (self.trace.parent / name).write_text(runner)
+
+        def start(task):
+            result = self.call("start", "auto", "--project", "app", "--worktree", "--task", task,
+                               "--qa-resource", "dev", check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, second = pool.map(start, ["first", "second"])
+        self.assertEqual([first["state"], second["state"]], ["completed", "completed"])
+        self.assertNotEqual(first["directory"], second["directory"])
+        for run in [first, second]:
+            self.assertIn("공용 QA 환경 확보 · dev", self.call("journal", run["id"]).stdout)
+
     def test_worktree_rework_and_qa_evidence(self):
         subprocess.run(["git", "init", "-q"], cwd=self.app, check=True)
         subprocess.run(["git", "add", "package.json"], cwd=self.app, check=True)
