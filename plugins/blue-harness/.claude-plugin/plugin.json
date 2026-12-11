@@ -1,6 +1,6 @@
 {
   "name": "blue-harness",
-  "version": "0.11.0",
+  "version": "0.11.1",
   "description": "Claude Code와 Codex를 선택해 계획, 구현, 리뷰를 수행합니다.",
   "author": {
     "name": "Blue Harness"

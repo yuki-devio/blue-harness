@@ -45,7 +45,7 @@ def local_time(value):
 
 
 def tree_html(item):
-    notes = "".join("<li>" + esc(note) + "</li>" for note in item["notes"])
+    notes = "".join("<li>" + log_text(note) + "</li>" for note in item["notes"])
     children = "".join(tree_html(child) for child in item["children"])
     return (f'<li class="node"><div class="node-title">{esc(item["title"])}</div>'
             + (f'<ul class="notes">{notes}</ul>' if notes else "")
@@ -102,6 +102,40 @@ def log_text(value):
         return esc(text)
     preview = " ".join(text.split())[:96]
     return '<details class="log-note"><summary>' + esc(preview) + '…</summary><pre>' + esc(text) + '</pre></details>'
+
+
+def task_title(request):
+    """Use the supplied headline or an extract from the request. Keep the source untouched."""
+    clean = re.sub(r"<!--.*?(?:-->|$)", "", request, flags=re.S)
+    clean = re.sub(r"\[([^\]\n]+)\]\(https?://[^)\n]+\)", r"\1", clean)
+    lines = [line.strip() for line in clean.splitlines() if line.strip()]
+    if not lines:
+        return "제목 없는 작업"
+    title = re.sub(r"^#{1,6}\s+", "", lines[0])
+    if len(title) > 78:
+        title = re.split(r"(?<=[.!?。])\s+|\s+#{2,6}\s+", title, maxsplit=1)[0]
+    # An issue number alone identifies the ticket but says little about its purpose.
+    if re.fullmatch(r"(?:GitHub\s*)?#\d+(?:\s+(?:구현|작업|수정))?[.!]?", title, re.I):
+        goal = re.search(r"(?:^|\s)#{1,6}\s+(?:목표|작업 목표|Goal)\s+([^\n#]+)", clean, re.I)
+        remainder = goal[1] if goal else clean.partition(title)[2]
+        for sentence in re.split(r"(?<=[.!?。])\s+|\n+", remainder.strip()):
+            # Skip prerequisite/branch/path references before the first description.
+            if sentence and not re.match(r"(?:선행\s|브랜치\s|커밋\s|\.?/?[\w.-]+/|https?://|#{2,6}\s)", sentence):
+                title = title.rstrip(".!") + " · " + sentence
+                break
+    title = " ".join(title.split())
+    if len(title) <= 78:
+        return title
+    prefix = title[:77]
+    boundary = prefix.rfind(" ")
+    return (prefix[:boundary] if boundary > 52 else prefix).rstrip() + "…"
+
+
+def request_section(request, title):
+    if request == title:
+        return ""
+    return ('<details class="panel request-body"><summary>작업 요청 원문</summary>'
+            '<pre>' + esc(request) + '</pre></details>')
 
 
 def anchor(path, key, label):
@@ -227,12 +261,12 @@ def index(root, rows, query, number):
     records = []
     for row in rows[start:start + PAGE_SIZE]:
         target = "/task" if row.get("external") else ("/archive" if row.get("archive") else "/run")
-        records.append([tag(row["state"]), anchor(target, row["id"], row["task"]), esc(row["source"]),
-                        esc(row["flow"] or "—"), esc(row.get("role") or "—"), esc(row.get("project") or "—"), esc(row["time"]), anchor(target, row["id"], "상세보기")])
+        records.append([tag(row["state"]), anchor(target, row["id"], task_title(row["task"])), esc(row["source"]),
+                        esc(row["flow"] or "—"), esc(row.get("role") or "—"), esc(row.get("project") or "—"), esc(row["time"])])
     title = "작업 이력"
     body = heading(title) + search_form(path, query, states, sources) + f'<h2>조회 결과 <em>{len(rows):,}건</em></h2>'
     empty = "조건에 맞는 작업이 없습니다." if any(query.get(k) for k in ("q", "state", "source")) else "아직 실행 기록이 없습니다."
-    body += '<section class="panel">' + table(["상태", "작업명", "조정자", "워크플로우 · 단계", "최근 역할", "프로젝트", "최근 활동", "상세"], records, empty)
+    body += '<section class="panel work-history">' + table(["상태", "작업명", "조정자", "워크플로우 · 단계", "최근 역할", "프로젝트", "최근 활동"], records, empty)
     return page(root, title, body + pager(path, query, number, start + PAGE_SIZE < len(rows)) + "</section>", path)
 
 
@@ -359,14 +393,14 @@ def overview(root, db, history, rows, query):
         f'<strong>{count}</strong><small>{scope}</small></section>' for label, count, scope, icon, color in metrics) + '</div>'
     if choices:
         options = ''.join(f'<option value="{esc(choice(r))}"' + (' selected' if r is selected else '') + '>'
-                          + esc(r["task"] + " · " + r["id"]) + '</option>' for r in choices)
+                          + esc(task_title(r["task"]) + " · " + r["id"]) + '</option>' for r in choices)
         body += ('<form class="run-picker" action="/active"><label for="run-choice">실행 선택</label>'
                  f'<select id="run-choice" name="run">{options}</select><input type="hidden" name="live" value="{int(live)}">'
                  '<button>보기</button></form>')
     detail_link = ""
     if selected:
         detail_link = anchor("/task" if selected.get("external") else "/run", selected["id"], "실행 상세 ↗")
-    task = selected["task"] if selected else root.name
+    task = task_title(selected["task"]) if selected else root.name
     body += ('<div class="monitor-grid"><section class="module"><div class="module-head"><div><h2>에이전트 배정 흐름</h2>'
              f'<small>{esc(task)}</small></div>{detail_link}</div><div class="canvas">'
              + assignment_map(selected, by_id) + '</div></section>')
@@ -406,11 +440,13 @@ def detail(root, run_id, run, events):
             latest = json.loads(value[len(activity.COORDINATOR):])
             break
     info = metadata(run_id, run, latest, events[-1] if events else "")
+    title = task_title(info["task"])
     tree, links = activity.execution_tree(run_id, run, events)
-    body = (f'<a href="/history" class="crumb">← 실행 목록</a><div class="heading"><div><h1>{esc(info["task"])}</h1>'
+    body = (f'<a href="/history" class="crumb">← 실행 목록</a><div class="heading"><div><h1>{esc(title)}</h1>'
             f'<p class="meta">{esc(info["source"])} · {esc(run_id)} · {esc(info["time"])}</p></div>{tag(info["state"])}</div>'
             f'<div class="actions"><a class="button" href="{esc(href("/run", run_id))}">새로고침</a>'
             f'<a class="button primary" href="{esc(href("/journal", run_id))}">Markdown 다운로드</a></div>')
+    body += request_section(info["task"], title)
     if links:
         anchors = [f'<a class="issue" href="{esc(url)}">{esc(label)}{" · 댓글" if "#issuecomment" in url else ""}</a>'
                    for url, label in links.items()]
@@ -443,7 +479,7 @@ def detail(root, run_id, run, events):
                 body += '<pre>' + esc(json.dumps(step["report"], ensure_ascii=False, indent=2)) + '</pre>'
             body += '</article>'
         body += '</details></section>'
-    return page(root, info["task"], body)
+    return page(root, title, body)
 
 
 def worker_rows(db, needle, offset, *, mcp=False, run_id=None):
@@ -490,7 +526,7 @@ def agents(root, db, history, query, number):
     if source == "harness":
         items = history.agents(needle, offset, PAGE_SIZE + 1)
         records = [[esc(harness_history.timestamp(r["started"])), esc(r["role"]), esc(r["engine"]), tag(r["state"]),
-                    log_text(r["objective"]), anchor("/task", r["task"], r["title"])] for r in items[:PAGE_SIZE]]
+                    log_text(r["objective"]), anchor("/task", r["task"], task_title(r["title"]))] for r in items[:PAGE_SIZE]]
         headers = ["실행 시각", "역할", "실행기", "상태", "담당 업무", "작업"]
     else:
         # Translate common UI search terms back to their stored identifiers.
@@ -527,7 +563,7 @@ def mcp_view(root, db, history, query, number):
     if source == "harness":
         items = history.servers(offset, PAGE_SIZE + 1)
         records = [[esc(harness_history.timestamp(r["observed"])), esc(r["server"]), esc(r["tool"] or "—"),
-                    esc(r["engine"]), esc(r["status"]), anchor("/task", r["id"], r["title"])] for r in items[:PAGE_SIZE]]
+                    esc(r["engine"]), esc(r["status"]), anchor("/task", r["id"], task_title(r["title"]))] for r in items[:PAGE_SIZE]]
     else:
         items = worker_rows(db, "", offset, mcp=True)
         records = [[esc(stamp), esc(w["server"]), esc(w["tool_name"]), esc(w.get("runtime") or "—"),
@@ -542,7 +578,8 @@ def harness_task(root, history, key, number):
     if not tasks:
         raise KeyError(key)
     task = tasks[0]
-    body = heading(task["title"]) + '<section class="panel">' + table(
+    title = task_title(task["title"])
+    body = heading(title) + request_section(task["title"], title) + '<section class="panel">' + table(
         ["작업 ID", "상태", "단계", "실행기", "프로젝트", "최근 변경"],
         [[esc(key), tag(task["status"]), esc(task["stage"]), esc(task["engine"]), esc(Path(task["path"]).relative_to(root)),
           esc(harness_history.timestamp(task["updated"]))]], "") + "</section>"
@@ -555,7 +592,7 @@ def harness_task(root, history, key, number):
             "표시할 에이전트 실행이 없습니다.") + '</section><h2>작업 이벤트</h2><section class="panel">'
     body += table(["기록 시각", "유형", "내용"], [[esc(harness_history.timestamp(r["at"])), esc(r["kind"]), log_text(r["detail"])]
             for r in events[:PAGE_SIZE]], "표시할 작업 이벤트가 없습니다.")
-    return page(root, task["title"], body + pager("/task", {"id": key}, number, max(len(agents), len(events)) > PAGE_SIZE) + "</section>")
+    return page(root, title, body + pager("/task", {"id": key}, number, max(len(agents), len(events)) > PAGE_SIZE) + "</section>")
 
 
 def sources_view(root, db, history, error):

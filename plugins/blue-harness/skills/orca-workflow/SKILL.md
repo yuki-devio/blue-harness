@@ -26,3 +26,5 @@ GitHub 게시 요청은 단독이면 issue-create, 다른 흐름이면 issue-dra
 대시보드와 작업일지에 실행 관계를 남길 때는 Run을 실제로 생성·연결한 뒤 `workflow orca-run <Run ID> --event started --task <요청>`을 호출하고, 실제 Run 종료·대기 시 같은 ID로 completed·failed·waiting을 기록한다. 라우터 Dispatch를 사용했으면 `workflow announce auto --step route`로 시작과 선택 결과를 보고한다. 그 판단으로 배정한 워커에는 --parent-dispatch <라우터 Dispatch ID>를 전달한다. 정책 결정을 요청한 워커에서 분기한 경우에는 해당 워커의 Dispatch를 부모로 연결한다. 승인된 정책을 받아 구현을 다시 시작한 워커에는 --policy-decision <실제 전달한 내용>과 확인한 --issue-url을 함께 보낸다. 각 announce에는 해당 Run·Dispatch·실행기를 그대로 사용한다.
 
 여러 이슈를 함께 맡으면 독립적인 수정 범위와 선행 계약을 확인해 작업별 워크트리와 Dispatch를 배정한다. 공용 개발 서버, 테스트 계정 또는 콜백 주소가 겹치는 QA는 코디네이터가 앞 배정의 종료를 확인한 뒤 다음 배정을 연다. PR별로 환경과 데이터가 분리되면 QA도 동시에 배정할 수 있다.
+
+긴 요청을 기록할 때는 첫 줄에 대상과 변경 동작을 한 문장으로 적고 빈 줄 아래에 요청 전문과 인수 조건을 전달한다. GitHub 이슈에 제목이 있으면 첫 줄에 이슈 번호와 원래 제목을 함께 쓴다.

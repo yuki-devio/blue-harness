@@ -185,3 +185,13 @@ a.map-node:hover { border-color: #8c87c5; }
 .map-node.coordinator { width: 170px; }
 .node-line strong { word-break: keep-all; }
 .roster td strong:target { color: #c0baff; text-decoration: underline; text-underline-offset: 3px; }
+
+/* Keep history rows scannable while preserving room for the title on smaller screens. */
+.work-history table { table-layout: fixed; min-width: 820px; }
+.work-history th:nth-child(1) { width: 8%; }
+.work-history th:nth-child(2) { width: 36%; }
+.work-history th:nth-child(3), .work-history th:nth-child(4) { width: 12%; }
+.work-history th:nth-child(5), .work-history th:nth-child(6) { width: 8%; }
+.work-history td, .work-history td .link { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.work-history td .link { display: block; }
+.request-body pre { margin: 0; font: inherit; line-height: 1.65; }

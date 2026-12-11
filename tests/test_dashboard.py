@@ -35,7 +35,11 @@ class DashboardTest(unittest.TestCase):
                     return subprocess.check_output([sys.executable, str(CLI), "workflow", *args], cwd=root, text=True)
 
                 run_id = "orca:run/1"
-                workflow("orca-run", "run/1", "--event", "started", "--task", "환불 <테스트>")
+                request = ("GitHub #3 구현. 선행 #2 로컬 커밋 기준. docs/api.md 문서 기준. "
+                           "스튜디오에서 작품 등록과 편집을 구현한다. "
+                           "기존 인증 조건을 검증하고 모바일 회차 검토 흐름을 보존한다.\n"
+                           "후속검색키 <테스트> <!-- blue-harness:trace -->")
+                workflow("orca-run", "run/1", "--event", "started", "--task", request)
                 common = ["--run-id", "run/1", "--runtime", "codex"]
                 workflow("announce", "auto", "--step", "route", "--dispatch", "router-1", "--event", "started", *common)
                 workflow("announce", "implementation", "--step", "implement", "--dispatch", "dev-1",
@@ -44,8 +48,14 @@ class DashboardTest(unittest.TestCase):
                 query = "?" + urlencode({"id": run_id})
                 index = get("history")
                 self.assertIn('href="/run' + query + '"', index)
-                self.assertIn("환불 &lt;테스트&gt;", index)
+                title = "GitHub #3 구현 · 스튜디오에서 작품 등록과 편집을 구현한다."
+                self.assertIn(title, index)
+                self.assertNotIn("후속검색키", index)
+                self.assertIn(title, get("history?" + urlencode({"q": "후속검색키"})))
                 detail = get("run" + query)
+                self.assertIn("<h1>" + title + "</h1>", detail)
+                self.assertIn("작업 요청 원문", detail)
+                self.assertIn("후속검색키 &lt;테스트&gt;", detail)
                 self.assertIn("Orca 오케스트레이터", detail)
                 self.assertIn("정책 인계 수신 · 14일 허용", detail)
                 self.assertIn("demo/app#82", detail)
