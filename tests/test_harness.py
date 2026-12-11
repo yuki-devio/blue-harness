@@ -41,6 +41,35 @@ class HarnessTest(unittest.TestCase):
     def configure(self, primary, **agents):
         (self.root / ".blue-harness.json").write_text(json.dumps(dict(primary=primary, agents=agents)))
 
+    def test_git_add_excludes_local_state_with_or_without_init(self):
+        self.invoke("workflow", "notify", "off")
+        state = self.root / ".blue-harness"
+        db = state / "runtime/workflows.sqlite3"
+        self.assertTrue(db.is_file())
+        subprocess.run(["git", "check-ignore", "-q", str(db)], cwd=self.root, check=True)
+        ignore = state / ".gitignore"
+        ignore.write_bytes(b"/team-local.txt")
+        self.invoke("init", "--scan-only", str(self.root))
+        updated = ignore.read_bytes()
+        self.assertTrue(updated.startswith(b"/team-local.txt\n"))
+        self.invoke("init", "--scan-only", str(self.root))
+        self.assertEqual(ignore.read_bytes(), updated)
+        for name in ("runtime/example.md", ".workspace-index-test.tmp", "team-local.txt", "rules.json"):
+            (state / name).write_text("{}")
+        subprocess.run(["git", "add", "."], cwd=self.root, check=True)
+        staged = subprocess.check_output(["git", "ls-files"], cwd=self.root, text=True).splitlines()
+        self.assertEqual(staged, [".blue-harness/.gitignore", ".blue-harness/rules.json"])
+
+    def test_init_rejects_symlink_ignore_before_writing_index(self):
+        state = self.root / ".blue-harness"
+        state.mkdir()
+        target = self.root / "existing"
+        target.write_text("original\n")
+        (state / ".gitignore").symlink_to(target)
+        self.assertNotEqual(self.invoke("init", "--scan-only", str(self.root), check=False).returncode, 0)
+        self.assertEqual(target.read_text(), "original\n")
+        self.assertFalse((state / "workspace.json").exists())
+
     def test_configure_and_use_project_rules(self):
         def change(scope, name, patch, check=True):
             args = ["rules", "set", "--scope", scope]

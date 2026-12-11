@@ -138,11 +138,9 @@
 | `.blue-harness/runtime/worktrees/<실행ID>/` | `--worktree`로 실행한 작업의 독립 Git 작업 트리가 놓인다. |
 | `.codex/agents/blue_*.toml` | `register-codex`로 프로젝트에 직접 등록한 Codex 네이티브 에이전트 정의를 담는다. |
 
-## 공유 대화의 구성과 플러그인 대응
+## 업무별 CLI 진입점
 
-[역할·워크플로우 대화](https://chatgpt.com/share/6b16b221-82a0-83ec-a22a-ffab9de93775)와 [진단·프로젝트 적용 대화](https://chatgpt.com/share/6b1c0fd2-3184-83e8-b28f-2ac4c0b9a320)의 제안을 CLI에서 찾을 때는 다음 진입점을 사용한다.
-
-| 대화에서 제안한 업무 | Blue Harness에서 실행되는 구성 |
+| 업무 | Blue Harness에서 실행되는 구성 |
 | --- | --- |
 | 오케스트레이터, 라우터, 기획, 설계, 계획, 사전 점검, 개발, 리뷰, QA | 호스트 세션의 orchestrate, 역할별 router·specification·architect·planner·preflight·developer·reviewer·qa. Orca 세션은 orca-workflow로 배정한다. |
 | 서비스·CI 실패, 업무 데이터 불일치 조사 | [원인 분석 스킬](plugins/blue-harness/skills/root-cause-analysis/SKILL.md). investigation은 보고 후 종료하고 bug-fix는 구현과 회귀 확인까지 이어 간다. |

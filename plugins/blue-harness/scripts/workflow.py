@@ -133,7 +133,7 @@ def emit(value):
 
 
 def database(root):
-    directory = workspace.state_dir(root) / "runtime"
+    directory = workspace.prepare_local_state(root) / "runtime"
     if directory.is_symlink():
         raise ValueError(f"실행 기록 경로를 확인하세요: {directory}")
     directory.mkdir(parents=True, exist_ok=True)

@@ -1,4 +1,5 @@
 """워크스페이스의 프로젝트 경계를 찾고 정책을 소유한 프로젝트와 원본을 확인한다."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -29,6 +30,30 @@ def state_dir(root):
     directory = root / STATE
     if directory.is_symlink():
         raise ValueError(f"워크스페이스 상태 폴더가 심볼릭 링크입니다: {directory}")
+    return directory
+
+
+def prepare_local_state(root):
+    directory = state_dir(root)
+    directory.mkdir(exist_ok=True)
+    ignore = directory / ".gitignore"
+    if ignore.is_symlink() or (ignore.exists() and not ignore.is_file()):
+        raise ValueError(f"Git 제외 규칙 파일을 확인하세요: {ignore}")
+    patterns = b"/runtime/\n/workspace.json\n/.workspace-index-*.tmp\n"
+    if ignore.is_file() and (b"\n" + ignore.read_bytes()).endswith(b"\n" + patterns):
+        return directory
+    fd = os.open(ignore, os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, "a+b") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        stream.seek(0)
+        existing = stream.read()
+        if not (b"\n" + existing).endswith(b"\n" + patterns):
+            # A freshly generated ignore file is itself local to this workspace.
+            if not existing:
+                stream.write(b"/.gitignore\n")
+            elif not existing.endswith(b"\n"):
+                stream.write(b"\n")
+            stream.write(patterns)
     return directory
 
 
@@ -304,15 +329,15 @@ def initialize(root, github=False):
     for entry in config.get("policies", {}).values():
         if entry is not None:
             policy_entry(root, index, entry)
-    directory = state_dir(root)
-    directory.mkdir(exist_ok=True)
+    directory = prepare_local_state(root)
     path = directory / INDEX
     if path.is_symlink():
         raise ValueError(f"상태 파일이 심볼릭 링크입니다: {path}")
     old = read_object(path) if path.exists() else {}
     index["inventory"] = inventory.scan(root, index, config, github, old.get("inventory", {}).get("github", {}))
     data = json.dumps(index, ensure_ascii=False, indent=2) + "\n"
-    file = tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False, encoding="utf-8")
+    file = tempfile.NamedTemporaryFile(mode="w", dir=directory, prefix=".workspace-index-",
+                                       suffix=".tmp", delete=False, encoding="utf-8")
     temp = Path(file.name)
     try:
         with file:
