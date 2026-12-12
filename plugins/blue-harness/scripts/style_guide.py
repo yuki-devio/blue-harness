@@ -44,7 +44,8 @@ def write_reference(path, body):
 
 def material(path):
     ext = path.suffix.lower()
-    if ext in workspace.DOCS and DESIGN.search(path.stem):
+    system_doc = "design-system" in path.parts and (path.stem.lower() == "master" or "pages" in path.parts)
+    if ext in workspace.DOCS and (DESIGN.search(path.stem) or system_doc):
         return 0
     if ext in STYLES or (THEME.search(path.name) and ext in {".json", ".js", ".ts", ".dart", ".swift", ".kt", ".xml", ".yaml", ".tsx"}):
         return 1 if THEME.search(path.name) or path.stem in {"globals", "global", "base"} else 2
@@ -65,6 +66,12 @@ def generate(root, project, boundaries, excluded, force=False):
         if DESIGN.search(label + " " + doc["usage"]):
             for name in doc["examples"]:
                 sources[workspace.local_path(root, name)] = 0
+    for relative in (".claude/docs", ".agents/docs"):
+        docs = owner / relative
+        if docs.is_dir() and docs.resolve() == docs:
+            for candidate in docs.iterdir():
+                if candidate.is_file() and not candidate.is_symlink() and material(candidate) == 0:
+                    sources[candidate] = 0
     for name, dirs, files in os.walk(owner):
         folder = Path(name)
         dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in workspace.SKIP

@@ -1,0 +1,32 @@
+{
+  "version": "2.17",
+  "children": [
+    {
+      "type": "text",
+      "id": "vgjrZ",
+      "x": 0,
+      "y": -104,
+      "name": "서비스 화면",
+      "fill": "#26324a",
+      "content": "서비스 화면",
+      "fontFamily": "Inter",
+      "fontSize": 28,
+      "fontWeight": "600"
+    },
+    {
+      "type": "script",
+      "id": "XLStZ",
+      "x": 0,
+      "y": 0,
+      "name": "화면별 승인 버전 · 기기별 UX 상태",
+      "metadata": {
+        "type": "blue-harness-service-atlas",
+        "schemaVersion": 1
+      },
+      "width": 1200,
+      "height": 280,
+      "scriptUri": "atlas.js"
+    }
+  ],
+  "fileToken": "6127d74a-fbe0-4b59-a534-15b70ad5dce2"
+}

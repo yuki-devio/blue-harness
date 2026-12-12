@@ -66,7 +66,7 @@
 | [ui-ux-review · 화면·상태 비교](plugins/blue-harness/skills/ui-ux-review/SKILL.md) | 소스·캡처 비교, UX 전이와 빨간 변경 영역, 승인 판 이슈 보관 및 선택적 팀 시안 반영을 수행한다. |
 | [orchestrate · 세션 조정](plugins/blue-harness/skills/orchestrate/SKILL.md) | 모든 세션 요청에서 답변·새 작업·기존 실행의 재개 여부를 판단하고 필요할 때 라우터 또는 Orca 코디네이터에 연결한다. |
 | [init · 워크스페이스 초기화](plugins/blue-harness/skills/init/SKILL.md) | 처음 접한 워크스페이스에서 프로젝트별 역할·문서 관례·정책 원본을 조사하거나 갱신한다. |
-| [setup · 실행기 설정](plugins/blue-harness/skills/setup/SKILL.md) | 프로젝트 업무 지침·양식과 역할별 Claude Code·Codex 선택을 설정하고 요청 시 Codex 네이티브 역할을 등록한다. |
+| [setup · 실행기 설정](plugins/blue-harness/skills/setup/SKILL.md) | 프로젝트 업무 지침·양식과 역할별 실행기를 설정하며, 요청 시 Codex 네이티브 역할이나 팀 시안의 일일 동기화를 등록한다. |
 | [activity · 실행 관찰과 작업일지](plugins/blue-harness/skills/activity/SKILL.md) | 현재 워크스페이스의 기록에서 실행한 워크플로우·에이전트·스킬을 확인하거나 Markdown 일지를 조회한다. |
 | [deliver · 전체 작업 진행](plugins/blue-harness/skills/deliver/SKILL.md) | 자연어 요청 하나를 계획부터 검증까지 여러 단계로 처리할 워크플로우에 연결한다. |
 | [route · 단일 역할 배정](plugins/blue-harness/skills/route/SKILL.md) | 특정 역할 하나를 요청했을 때 그 역할을 어느 CLI에서 수행할지 결정한다. |

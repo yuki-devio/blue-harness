@@ -9,13 +9,13 @@ description: 실제 실행 화면 또는 프로젝트 자체 HTML·CSS 렌더링
 2. 기존 화면은 다음 순서로 확보한다. (a) 실제 체크아웃을 구동하고 브라우저·시뮬레이터·실기기의 해당 상태로 이동해 캡처한다. (b) 캡처가 어려우면 원본 HTML과 CSS·이미지·폰트를 아래 도구로 묶는다. React/Vue 등은 해당 라우트의 실제 컴포넌트·레이아웃·스타일·상태로 프로젝트 렌더러가 만든 정적 HTML을 사용한다. 웹 구현이 없는 네이티브 화면은 실제 위젯 테스트·프리뷰 렌더러로 출력할 수 있다. 기존 화면을 새 HTML, 디자인 도구 또는 생성 이미지로 다시 그리지 않는다. 필수 자산·상태를 확인할 수 없으면 미확인 내용과 재현에 필요한 조건을 보고한다.
 3. `working_directory`는 이 판 전용 임시 작업공간이다. `source_directory`를 읽고 현재 파일·로컬 변경을 보존한 시안용 복사본을 이곳에 준비한다. 원본과 같은 구성에서 변경 대상만 편집한다. 자원 폴더나 작업공간을 재귀 복사하지 않는다. 신규 화면은 좌측에 기존 화면 없음을 표시하고, 참조한 인접 화면과 디자인 가이드를 근거로 남긴다. 기존 화면에서 처음 생기는 상태는 가장 가까운 실제 기존 상태와 비교하고 차이를 설명한다.
 4. 화면마다 관련 상태를 빠짐없이 열거한다. 입력 전·포커스·유효성 오류의 위치와 문구·수정 후·제출 중·성공·실패를 실제 동작에 맞게 분리한다. 사진 추가라면 버튼 → 선택 시트/카메라 진입 → 권한 요청·거부 → 앨범 선택·취소 → 미리보기 → 업로드 진행·오류·재시도·완료를 점검한다. 해당 제품에서 가능한 분기만 넣는다. 정책이 미정인 분기는 시안에 제안으로 표시하고 승인 시 선택이 확정되게 한다. 각 상태는 **화면 제목, 진입 동작, 현재와 바뀔 동작, 변경 영역, 다음 화면과 동작**을 가진다.
-5. 아래 형식으로 작업 폴더에 파일을 만든다. 기본 비교서는 로컬 HTML이며 각 상태가 좌우 한 쌍이다. 왼쪽과 오른쪽의 테두리는 비교서 오버레이로만 그린다. 기존 화면의 변경 위치가 다른 경우 before_regions를 별도로 지정한다. 수정 지시를 받으면 이전 판과 피드백을 대조해 모든 영향을 받는 상태와 전이를 새 판으로 갱신한다.
+5. 아래 형식으로 작업 폴더에 파일을 만든다. 기본 비교서는 로컬 HTML이며 각 상태가 좌우 한 쌍이다. 빨간 테두리는 오른쪽 시안에서 추가·변경된 컴포넌트나 섹션만 감싼다. 기존 화면의 원본 모습은 그대로 보여준다. 수정 지시를 받으면 이전 판과 피드백을 대조해 모든 영향을 받는 상태와 전이를 새 판으로 갱신한다.
 
 ### 플랫폼 범위와 배치
 
-대상 저장소의 라우트·플랫폼 매니페스트·승인 문서에서 이번 기능의 지원 화면을 확인한다. 반응형 웹은 PC 웹과 모바일 웹을 각각 실제 뷰포트에서 렌더링한다. 앱은 제품에 해당 기능이 있고 이번 담당 범위일 때 실제 앱 화면을 별도로 렌더링한다. 앱이나 한 플랫폼에만 있는 기능은 근거를 남긴다. 캡처를 늘리거나 비교서를 데스크톱에서 열어 다른 플랫폼의 근거로 사용하지 않는다.
+모든 시안에 PC 웹·모바일 웹·앱의 세 가지 뷰포트를 준비한다. 먼저 프로젝트 라우트·매니페스트·승인 문서에서 플랫폼과 해당 화면의 존재 여부를 확인한다. `platform_scope[플랫폼]`의 `applies`는 이 기능의 실제 제품 적용 범위, `source`는 source_files에 등록한 근거 경로, `reason`은 판단 이유다. 실제 제품에 없는 플랫폼은 applies=false와 kind=new로 표시하고 소스 기반 참조에서 설계한 오른쪽 제안 시안만 제시한다. 적용 범위 밖의 제안이 제품 구현 작업을 추가하지 않는다. 대상 플랫폼의 실제 기준 화면을 확보할 수 없으면 해당 차단 사유를 보고한다. 다른 플랫폼 캡처를 확대·축소해 기준 화면으로 대체할 수 없다.
 
-새 screens.json의 platform_scope에는 desktop-web, mobile-web, app 각각에 applies(boolean), source(source_files에 포함한 원본), reason을 쓴다. 각 상태에 platform과 logical_state를 기록한다. 같은 논리 상태는 적용 플랫폼별로 ID가 고유한 한 쌍씩 만들고 실제 viewport 및 PNG의 pixel_ratio(기본 1)를 기록한다. 특정 플랫폼에만 존재하는 상태는 platform_exceptions[logical_state][생략한 플랫폼]에 근거를 적는다. 전이의 목적지는 해당 플랫폼에서 실제로 열리는 상태 ID다.
+매 화면에 판이 바뀌어도 유지되는 `screen_id`(예: editor), 화면 안의 UX 상태에 `logical_state`(예: empty, invalid), 각 플랫폼의 렌더링에 고유한 `id`, `platform`, `viewport`, PNG의 `pixel_ratio`(기본 1)를 부여한다. 세 플랫폼에서 모든 (screen_id, logical_state) 조합과 사용자 행동을 표현한다. `transitions`의 event는 플랫폼 간에 같은 사용자 의도를 식별하는 고정 키이고 action은 실제 조작 문구, to는 같은 플랫폼 안의 목적 상태 ID다. 카메라 권한, 파일 선택기, 앱 뒤로 가기처럼 기기마다 다른 흐름은 대응하는 사용자 행동·결과를 각 시안에 그리고 차이를 설명한다. 같은 결과로 가는 취소와 완료 등도 서로 다른 event로 기록한다. 적용된 동작·오류·복구 경로가 실제 소스에 있는지 확인한다.
 
 프로젝트 시안·스타일 가이드와 인접 컴포넌트에서 결정한 배치를 우선한다. 정의가 비어 있으면 style_guide의 ‘원본 우선순위와 행동 배치’를 사용한다. 각 상태는 현재 사용자가 답해야 할 질문, 주 행동, 취소·닫기, 다른 화면으로 이동하는 링크를 구분한다. 액션이 좁은 폭에서 우연히 두 줄로 꺾이면 그룹 단위로 정렬해 다시 시안을 만든다.
 
@@ -45,13 +45,14 @@ python3 "$CAPTURE" --source "$SOURCE" --file lib/editor.dart --output "$DRAFT/be
   "design_targets": [],
   "source_files": ["pages/editor.html", "styles/editor.css"],
   "states": [
-    {"id":"edit","logical_state":"edit","platform":"desktop-web","kind":"existing","title":"편집 · 입력 전","trigger":"편집 열기","description":"필수 입력란을 추가한다.","viewport":[1280,900],"before":"before.html","after":"edit.html","regions":[[5,20,90,12]],"transitions":[{"action":"비운 채 저장","to":"error"}]},
-    {"id":"error","logical_state":"error","platform":"desktop-web","kind":"existing","title":"편집 · 입력 오류","trigger":"필수값 없이 저장","description":"입력란 밑에 오류를 표시한다. 왼쪽은 같은 동작 전 기존 폼이다.","viewport":[1280,900],"before":"before.html","after":"error.html","regions":[[5,30,90,6]],"transitions":[{"action":"값 수정","to":"edit"}]}
+    {"id":"pc-saved","screen_id":"editor","logical_state":"saved","platform":"desktop-web","kind":"existing","title":"편집 · 저장 완료","trigger":"저장 성공","description":"결과 영역에 완료 메시지를 표시한다.","viewport":[1280,900],"before":"pc-before.html","after":"pc-saved.html","regions":[[5,20,60,8]],"transitions":[]},
+    {"id":"web-saved","screen_id":"editor","logical_state":"saved","platform":"mobile-web","kind":"new","title":"편집 · 저장 완료","trigger":"저장 성공","description":"좁은 화면의 완료 메시지 제안.","viewport":[390,844],"after":"web-saved.html","regions":[[5,24,90,8]],"transitions":[]},
+    {"id":"app-saved","screen_id":"editor","logical_state":"saved","platform":"app","kind":"new","title":"편집 · 저장 완료","trigger":"저장 성공","description":"앱 내 결과 메시지 제안.","viewport":[393,852],"after":"app-saved.html","regions":[[5,22,90,8]],"transitions":[]}
   ]
 }
 ```
 
-실제 파일·문구·좌표·상태를 사용한다. regions는 왼쪽 위 기준 x, y, 너비, 높이의 백분율이다. 신규 화면만 kind=new로 두고 before를 생략한다. 모든 상태 ID는 고유하며 transitions는 해당 사용자 행동의 결과 ID를 가리킨다. 내용과 경계를 브라우저에서 직접 확인한다. 로컬 엔진이 ok 결과 직후 비교서를 생성한다. Orca 등 외부 조정자는 `python3 <설치경로>/scripts/ui_review.py --source <실제 소스> --directory <판 전용 폴더>`로 같은 검증과 HTML 생성을 수행한다.
+예시는 한 종료 상태의 세 가지 표현이다. 전이가 있다면 예를 들어 PC 미입력 상태의 transitions에 `{"event":"save","action":"저장 클릭","to":"pc-error"}`를 넣고 모바일 웹과 앱에도 대응 동작과 해당 플랫폼의 오류 상태를 넣는다. 실제 파일·문구·좌표·상태를 사용한다. regions는 왼쪽 위 기준 x, y, 너비, 높이의 백분율이다. 신규 화면만 kind=new로 두고 before를 생략한다. 모든 상태 ID는 고유하며 transitions는 해당 사용자 행동의 결과 ID를 가리킨다. 내용과 경계를 브라우저에서 직접 확인한다. 로컬 엔진이 ok 결과 직후 비교서를 생성한다. Orca 등 외부 조정자는 `python3 <설치경로>/scripts/ui_review.py --source <실제 소스> --directory <판 전용 폴더>`로 같은 검증과 HTML 생성을 수행한다.
 
 호스트는 comparison.html을 클릭 가능한 로컬 파일로 보여주고 승인/수정 의견을 묻는다. 단독 터미널은 기본 브라우저에서 연다. 로컬 승인에는 `workflow resume ID --request-id KEY --approve --answer "승인"`, 수정 요청에는 `workflow resume ID --request-id KEY --revise --answer "구체적인 지시"`를 쓴다. 사용자 응답 전에는 다음 단계로 진행하지 않는다.
 
@@ -66,3 +67,5 @@ ui-sync에서는 새 비교서를 만들지 않는다. approved_ui.path에서 �
 설계 전에 style_guide의 프로젝트 기준과 개발자 규칙을 읽고 적용 토큰·예외를 정한다. 독립 검증자가 돌려준 prior의 validation.findings는 상태별로 수정하고 재현 조건과 수정 위치를 요약한다. 모든 새 판은 ui-design-review를 다시 거친다.
 
 수정판은 previous_preview.path 옆의 screens.json·캡처·캡처 영수증과 검증 지적을 확인한다. 원본 소스·기기 조건·데이터가 같은 상태의 자료만 이전 판에서 새 작업 폴더로 복사한다. 변경된 상태와 연결 경로만 다시 렌더링하고 전체 상태·전이는 매니페스트에 유지한다. 동작 변경은 해당 상태 설명·전이와 실행 근거에 기록한다. 이미 확인한 무관한 전체 빌드·DB 검사는 반복하지 않는다. 캡처의 실제 소스나 동작이 달라지면 해당 검사를 다시 실행한다.
+
+안정적인 screen_id는 다음 이슈에서도 같은 화면에 재사용한다. 설계 전에 `workflow design-master`에서 프로젝트의 화면 ID와 최근 승인판을 확인한다. 로컬 전체 시안은 사용자 승인 시점에 자동 갱신된다. 담당자에게 비교 HTML과 전체 시안 경로를 함께 알려준다. 팀 시안 원본에 쓰는 작업은 별도의 ui-sync-choice 결정을 따른다.

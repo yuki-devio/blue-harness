@@ -1,3 +1,4 @@
+import inspect
 import json
 import os
 import select
@@ -10,9 +11,28 @@ import unittest
 
 PLUGIN = Path(__file__).resolve().parents[1] / "plugins/blue-harness"
 CLI = PLUGIN / "scripts" / "blue.py"
+def surface_matrix(spec):
+    """Provide the same test journey on each platform, preserving the original mobile IDs."""
+    spec["platform_scope"] = {k: dict(applies=k == "mobile-web", source="view.html", reason="test mobile project")
+                              for k in ("desktop-web", "mobile-web", "app")}
+    originals = spec["states"]
+    spec["states"] = []
+    for prefix, platform in (("", "mobile-web"), ("pc-", "desktop-web"), ("app-", "app")):
+        for original in originals:
+            state = dict(original, platform=platform, id=prefix + original["id"],
+                         logical_state=original["id"], screen_id="editor")
+            state["transitions"] = [dict(edge, event="action-" + str(i), to=prefix + edge["to"])
+                                    for i, edge in enumerate(original["transitions"])]
+            if prefix:
+                state.update(kind="new", viewport=[1280, 900] if prefix == "pc-" else [390, 844])
+                state.pop("before", None)
+            spec["states"].append(state)
+
+
 STUB = '''#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
+''' + inspect.getsource(surface_matrix) + '''
 text = sys.stdin.read()
 context = next(json.loads(x) for x in text.splitlines() if x.startswith('{"task":'))
 name = Path(sys.argv[0]).name
@@ -49,11 +69,7 @@ queue.write_text(json.dumps(items))
 if "preview" in item:
     import subprocess
     spec = item.pop("preview")
-    spec.setdefault("platform_scope", {k:dict(applies=k=="mobile-web", source="view.html", reason="test mobile project")
-                                       for k in ("desktop-web","mobile-web","app")})
-    for state in spec["states"]:
-        state.setdefault("platform", "mobile-web")
-        state.setdefault("logical_state", state["id"])
+    surface_matrix(spec)
     folder = Path(context["working_directory"])
     subprocess.run([sys.executable, context["capture_helper"], "--source", context["source_directory"],
                     "--html", "view.html", "--output", str(folder / "before.html")], check=True)
@@ -664,7 +680,7 @@ print(json.dumps(dict(obj,id=identifier,created_at='2026-12-08T10:00:00Z')))
         folder.mkdir()
         (folder/"after.html").write_text("<p>충돌</p>")
         (self.app/"platforms.md").write_text("PC 웹과 모바일 웹에서 검토")
-        state = dict(id="pc-error", logical_state="error", platform="desktop-web", title="승인 충돌",
+        state = dict(id="pc-error", screen_id="moderation", logical_state="error", platform="desktop-web", title="승인 충돌",
                      kind="new", after="after.html", viewport=[360, 900], description="복구", trigger="승인",
                      regions=[[2,2,40,10]], transitions=[])
         spec = dict(source_files=["platforms.md"], capture_evidence="project renderer", states=[state])
@@ -678,19 +694,60 @@ print(json.dumps(dict(obj,id=identifier,created_at='2026-12-08T10:00:00Z')))
         self.assertNotEqual(run().returncode, 0)
         spec["states"].append(dict(state, id="phone-error", platform="mobile-web"))
         self.assertNotEqual(run().returncode, 0)
+        spec["states"].append(dict(state, id="app-error", platform="app"))
+        self.assertNotEqual(run().returncode, 0)
         state.update(viewport=[1280,900])
         result = run()
         self.assertEqual(result.returncode, 0, result.stderr)
         board = Path(json.loads(result.stdout)["path"]).read_text()
-        self.assertIn("PC 웹 · 승인 충돌", board)
-        self.assertIn("모바일 웹 · 승인 충돌", board)
-        spec["platform_scope"]["app"]["applies"] = True
+        for title in ("PC 웹", "모바일 웹", "앱"):
+            self.assertIn(title + " · 승인 충돌", board)
+        self.assertIn('data-design-status="proposal"', board)
+        self.assertEqual(board.count('data-screen-id="moderation"'), 3)
+        app = spec["states"][-1]
+        app["kind"] = "existing"
         self.assertNotEqual(run().returncode, 0)
-        spec["platform_exceptions"] = {"error":{"app":"이번 앱에는 승인 기능이 없음"}}
+        app["kind"] = "new"
+        app["transitions"] = [dict(event="retry", action="재시도", to="pc-error")]
         self.assertNotEqual(run().returncode, 0)
-        spec["states"].append(dict(state, id="app-summary", platform="app", logical_state="summary"))
-        spec["platform_exceptions"]["summary"] = {"mobile-web":"앱 전용", "desktop-web":"앱 전용"}
+        app["transitions"][0]["to"] = "app-error"
+        self.assertNotEqual(run().returncode, 0)
+        for variant in spec["states"][:2]:
+            variant["transitions"] = [dict(event="retry", action="다시 요청", to=variant["id"])]
         self.assertEqual(run().returncode, 0)
+        app["screen_id"] = "other"
+        self.assertNotEqual(run().returncode, 0)
+
+    def test_orca_accepts_only_previously_registered_legacy_boards(self):
+        folder = self.root.parent / "legacy-ui"
+        folder.mkdir()
+        (self.app / "view.html").write_text("<p>기존 제품</p>")
+        (folder / "after.html").write_text("<p>변경</p>")
+        state = dict(id="done", title="완료", description="결과", trigger="저장", kind="new",
+                     viewport=[390,844], after="after.html", regions=[[1,1,20,10]], transitions=[])
+        spec = dict(source_files=["view.html"], capture_evidence="기존 캡처", states=[state])
+        args = ["ui-import", "--source", str(self.app), "--directory", str(folder), "--run-id", "legacy"]
+        for platform_scope in (False, True):
+            if platform_scope:
+                spec["platform_scope"] = {k: dict(applies=k=="mobile-web", source="view.html", reason="기존 기준")
+                                          for k in ("mobile-web", "desktop-web", "app")}
+                state.update(platform="mobile-web", logical_state="done")
+            manifest = folder / "screens.json"
+            manifest.write_text(json.dumps(spec))
+            self.assertNotEqual(self.call(*args, check=False).returncode, 0)
+            legacy = subprocess.check_output([
+                sys.executable, "-c",
+                "from ui_review import render; from pathlib import Path; import sys; "
+                "print(render(Path(sys.argv[1]), Path(sys.argv[2]))['revision'])",
+                str(folder), str(self.app)], cwd=PLUGIN / "scripts", text=True).strip()
+            with sqlite3.connect(self.root / ".blue-harness/runtime/workflows.sqlite3") as db:
+                db.execute("INSERT INTO ui_reviews VALUES(?,?,?,?,?)",
+                           ("orca:legacy", legacy, legacy, "old.html", "검토 대기"))
+            restored = json.loads(self.call(*args).stdout)
+            self.assertEqual(restored["revision"], legacy)
+            self.assertNotEqual(self.call(*args[:-1], "another-run", check=False).returncode, 0)
+            manifest.write_text(json.dumps(dict(spec, capture_evidence="updated")))
+            self.assertNotEqual(self.call(*args, check=False).returncode, 0)
 
     def test_orca_delta_checks_both_ends_and_rejects_missing_checks(self):
         folder = self.root.parent / "preview"
@@ -703,10 +760,7 @@ print(json.dumps(dict(obj,id=identifier,created_at='2026-12-08T10:00:00Z')))
             spec["states"].append(dict(id=key, title=key, description=key, trigger="open", kind="new",
                                        viewport=[360, 720], after=key+".html", regions=[[1,1,20,10]],
                                        transitions=[dict(to=target, action="open")] if target else []))
-        spec["platform_scope"] = {k:dict(applies=k=="mobile-web",source="view.html",reason="fixture")
-                                  for k in ("mobile-web","desktop-web","app")}
-        for state in spec["states"]:
-            state.update(platform="mobile-web",logical_state=state["id"])
+        surface_matrix(spec)
         manifest = folder / "screens.json"
         manifest.write_text(json.dumps(spec))
         args = ["ui-import", "--source", str(self.app), "--directory", str(folder), "--run-id", "delta"]
@@ -724,13 +778,14 @@ print(json.dumps(dict(obj,id=identifier,created_at='2026-12-08T10:00:00Z')))
         self.call(*args, "--validation-file", str(path))
         (folder / "edit.html").write_text("<p>edited</p>")
         second = json.loads(self.call(*args).stdout)
-        self.assertEqual(second["review_scope"]["required"], ["list", "edit", "done"])
+        required = [prefix + name for prefix in ("", "pc-", "app-") for name in ("list", "edit", "done")]
+        self.assertEqual(second["review_scope"]["required"], required)
         report.update(status="ok")
         report["validation"].update(revision=second["revision"], findings=[], checks={"edit":"fixed"})
         path.write_text(json.dumps(report))
         self.assertNotEqual(self.call(*args, "--validation-file", str(path), check=False).returncode, 0)
-        report["validation"]["checks"].update(list="opened", done="returned")
-        del report["validation"]["layout"]["other"]
+        report["validation"]["checks"].update(dict.fromkeys(required, "verified"))
+        report["validation"]["layout"] = {key: report["validation"]["layout"][key] for key in required}
         report["validation"]["layout"]["edit"]["verdict"] = "rework"
         path.write_text(json.dumps(report))
         self.assertNotEqual(self.call(*args, "--validation-file", str(path), check=False).returncode, 0)
@@ -738,7 +793,7 @@ print(json.dumps(dict(obj,id=identifier,created_at='2026-12-08T10:00:00Z')))
         path.write_text(json.dumps(report))
         self.call(*args, "--validation-file", str(path), "--approved-revision", second["revision"])
         rows = json.loads(self.call("ui-reviews").stdout)
-        self.assertEqual(rows[0]["validation"]["scope"]["inherited"], ["other"])
+        self.assertEqual(rows[0]["validation"]["scope"]["inherited"], ["other", "pc-other", "app-other"])
         source.write_text("<p>new global source</p>")
         self.assertEqual(json.loads(self.call(*args).stdout)["review_scope"]["mode"], "full")
         spec["states"][0]["transitions"][0]["to"] = "missing"
@@ -762,8 +817,8 @@ print(json.dumps(dict(obj,id=identifier,created_at='2026-12-08T10:00:00Z')))
                                    "--issue-url", "https://github.com/demo/app/issues/12").stdout)
         rid = res["id"]
         first = res["ui_preview"]
-        self.assertEqual(first["validation"]["scope"]["required"], ["form", "error"])
-        self.assertEqual(first["validation"]["scope"]["inherited"], ["unrelated"])
+        self.assertEqual(first["validation"]["scope"]["required"], ["form", "error", "pc-form", "pc-error", "app-form", "app-error"])
+        self.assertEqual(first["validation"]["scope"]["inherited"], ["unrelated", "pc-unrelated", "app-unrelated"])
         self.assertIn("unrelated", first["validation"]["checks"])
         pending = json.loads(self.call("continue-issue","https://github.com/demo/app/issues/12").stdout)
         self.assertEqual((pending["id"], pending["request_id"], pending["next_action"]),
@@ -780,6 +835,12 @@ print(json.dumps(dict(obj,id=identifier,created_at='2026-12-08T10:00:00Z')))
         gate = json.loads(self.call("resume", rid, "--approve", "--request-id", revised["request_id"], "--answer", "승인").stdout)
         self.assertIn("product/시안.md", gate["approval_request"])
         self.assertEqual(team.read_text(), "기존 팀 시안")
+        master = json.loads(self.call("design-master").stdout)
+        self.assertTrue(Path(master["path"]).is_file())
+        if not master["pending"]:
+            self.assertTrue(master["screens"])
+            self.assertEqual(master["screens"][0]["history"][0]["issue"], "demo/app#12")
+            self.assertEqual(master["screens"][0]["history"][0]["run"], rid)
         self.responses(answer(sync_file="product/시안.md"), answer(), answer(), answer(evidence=["상태 검증"]))
         end = json.loads(self.call("resume", rid, "--approve", "--request-id", gate["request_id"], "--answer", "반영").stdout)
         self.assertEqual(end["state"], "completed", end)

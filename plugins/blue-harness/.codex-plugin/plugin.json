@@ -1,6 +1,6 @@
 {
   "name": "blue-harness",
-  "version": "0.18.0",
+  "version": "0.19.0",
   "description": "Claude Code와 Codex를 선택해 계획, 구현, 리뷰를 수행합니다.",
   "skills": "./skills/",
   "interface": {"displayName": "Blue Harness", "shortDescription": "계획·구현·리뷰와 역할별 실행기 선택"}

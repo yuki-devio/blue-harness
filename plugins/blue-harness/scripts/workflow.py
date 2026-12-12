@@ -16,6 +16,9 @@ import time
 from uuid import uuid4
 
 import activity
+import design_master
+import design_sources
+import design_schedule
 import issues
 import handoff
 import health
@@ -66,6 +69,17 @@ def arguments(commands):
     evidence.add_argument("--entry", type=int, required=True, help="인계에 표시된 1부터 시작하는 번호")
     evidence.add_argument("--field", help="예: report, handoff, validation")
     archive = actions.add_parser("ui-reviews", help="이슈별 화면 시안과 승인 이력 조회")
+    actions.add_parser("design-master", help="개인용 전체 시안과 화면별 변경자·버전 이력 조회")
+    design_link = actions.add_parser("design-link", help="팀 시안 원본을 로컬 Pen 보드에 연결")
+    design_link.add_argument("path", type=Path)
+    design_link.add_argument("--assets", type=Path, help="원본 파일 옆의 자산 폴더")
+    design_link.add_argument("--viewport", nargs=2, type=int, default=(1440, 900), metavar=("폭", "높이"), help="팀 정적 HTML의 표시 크기")
+    design_link.add_argument("--local", action="store_true", help="현재 로컬 파일에서 읽기")
+    design_link.add_argument("--manual", action="store_true", help="이 연결은 수동으로만 갱신")
+    design_sync = actions.add_parser("design-sync", help="승인판과 연결한 원본 즉시 갱신")
+    design_sync.add_argument("--due", action="store_true", help="일일 갱신 대상만 확인")
+    remove = actions.add_parser("design-unlink", help="원본 연결·자동 갱신 해제 및 로컬 이력 보존")
+    remove.add_argument("source_id")
     external = actions.add_parser("ui-import", help="외부 Orca 실행에서 검토한 HTML을 로컬 이슈별 이력에 저장")
     external.add_argument("--run-id", required=True)
     external.add_argument("--project", help="연결된 작업 트리 사용 시 원 프로젝트의 상대 경로")
@@ -230,6 +244,9 @@ def database(root):
         CREATE TABLE IF NOT EXISTS issue_links (
             origin TEXT NOT NULL, relation TEXT NOT NULL, target TEXT NOT NULL,
             PRIMARY KEY(origin,relation,target));
+        CREATE TABLE IF NOT EXISTS design_approvals (
+            run TEXT NOT NULL, revision TEXT NOT NULL, project TEXT NOT NULL,
+            author TEXT NOT NULL, approved_at TEXT NOT NULL, PRIMARY KEY(run, revision));
         CREATE TABLE IF NOT EXISTS run_issues (
             run TEXT PRIMARY KEY, repository TEXT NOT NULL COLLATE NOCASE, number INTEGER NOT NULL,
             source TEXT NOT NULL);
@@ -300,6 +317,7 @@ def record(db, root, run, message, worker_result=False):
                       runtime=current["runtime"], skill=current["skill"], parent=run["id"])
         message = workers.message(worker, message, run.get("reason") or "")
     line = activity.line_for(run["id"], run["workflow"], message)
+    new_approval = False
     with db:
         if run["state"] in {"completed", "cancelled"}:
             doc = knowledge.retrospective(db, run["id"])
@@ -318,9 +336,14 @@ def record(db, root, run, message, worker_result=False):
                        ON CONFLICT(run,version) DO UPDATE SET status=excluded.status""",
                        (run["id"], review["version"], review["revision"],
                         str(Path(review["path"]).relative_to(workspace.state_dir(root) / "runtime/ui-reviews")), review["status"]))
+            if review["status"] == "승인":
+                new_approval = design_master.register(db, run["id"], review["revision"], run["project"])
         db.execute("INSERT OR REPLACE INTO runs(id,data) VALUES(?,?)",
                    (run["id"], json.dumps(reports.pack(db, run), ensure_ascii=False)))
         db.execute("INSERT INTO events(run,message) VALUES(?,?)", (run["id"], line))
+    if new_approval:
+        projection = design_master.sync_approvals(root, db)
+        print(f"로컬 전체 시안 · {projection}", file=sys.stderr)
     activity.refresh_document(db, root, run["id"])
     print(activity.readable(line), file=sys.stderr, flush=True)
     if sys.platform == "darwin" and notifications(db):
@@ -739,7 +762,8 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
                 result["flags"]["implementation_design"] = False
     if step["id"] == "ui-preview" and result["status"] == "ok":
         review = ui_review.render(worker_directory, folder, run.get("work_issue", ""),
-                                  require_platforms=step.get("platform_review", False))
+                                  require_platforms=step.get("platform_review", False),
+                                  require_all_surfaces=step.get("all_surface_review", False))
         review.update(design_targets=ui_review.design_targets(root, worker_directory),
                       guide_revision=context["style_guide"]["revision"], version=worker_directory.name, status="검증 대기")
         result["ui_preview"] = review
@@ -1142,6 +1166,38 @@ def command_once(args, root, default_project, invoke, settings):
     db = database(root)
     admission = ExitStack()
     try:
+        if op in {"design-link", "design-unlink", "design-sync", "design-master"}:
+            check_local_worker()
+            if op == "design-unlink":
+                with design_master.locked(root) as (_, index):
+                    if args.source_id not in index["sources"]:
+                        raise ValueError("연결된 원본 ID를 확인하세요.")
+                    del index["sources"][args.source_id]
+                    daily = any(s["daily"] for s in index["sources"].values())
+                    if not daily:
+                        index["schedule"] = design_schedule.configure(root, False)
+                        index["schedule_error"] = index["schedule"].startswith("예약 설정 실패")
+                    schedule = index.get("schedule")
+                emit(dict(removed=args.source_id, schedule=schedule))
+                return 0
+            projection = design_master.sync_approvals(root, db)
+            if op == "design-master":
+                emit(dict(**design_master.report(root), pending=projection["pending"]))
+                return 0
+            key = None
+            if op == "design-link":
+                key = design_sources.link(root, args.path, args.assets, local=args.local, schedule=not args.manual, viewport=args.viewport)
+            results = design_sources.sync(root, key, getattr(args, "due", False))
+            with design_master.locked(root) as (_, index):
+                daily = any(s["daily"] for s in index["sources"].values())
+                projection["screens"] = len(index["screens"])
+                if op == "design-link" or daily and index.get("schedule_error"):
+                    index["schedule"] = design_schedule.configure(root, daily)
+                    index["schedule_error"] = index["schedule"].startswith(("예약 설정 실패", "자동 예약 미지원"))
+                schedule = index.get("schedule")
+                schedule_error = daily and index.get("schedule_error")
+            emit(dict(**projection, sources=results, source_id=key, schedule=schedule))
+            return int(bool(schedule_error or projection["pending"] or any(s["error"] for s in results.values())))
         if op == "issue-context":
             emit(issue_context(db, root, args.issue_url, args.run_id))
             return 0
@@ -1205,7 +1261,7 @@ def command_once(args, root, default_project, invoke, settings):
                 issues.linked_issue(args.issue_url)
             registered = {row[0] for row in db.execute("SELECT revision FROM ui_reviews WHERE run=?", (run_id,))}
             review = ui_review.render(args.directory.resolve(), args.source.resolve(), args.issue_url or "",
-                                      require_platforms=True, legacy_revisions=registered)
+                                      require_platforms=True, require_all_surfaces=True, legacy_revisions=registered)
             version = review["revision"]
             if args.approved_revision and args.approved_revision != version:
                 raise ValueError("사용자가 검토한 화면과 가져오는 판이 다릅니다.")
@@ -1250,7 +1306,10 @@ def command_once(args, root, default_project, invoke, settings):
                            DO UPDATE SET status=CASE WHEN excluded.status='승인' OR ui_reviews.status!='승인' AND ?
                            THEN excluded.status ELSE ui_reviews.status END""",
                            (run_id,version,version,str(target.relative_to(archive)),status,bool(args.validation_file)))
-            emit(dict(run=run_id, revision=version, path=str(target), review_scope=scope,
+                if args.approved_revision:
+                    design_master.register(db, run_id, version, guide_owner.relative_to(root).as_posix())
+            projection = design_master.sync_approvals(root, db) if args.approved_revision else None
+            emit(dict(run=run_id, revision=version, path=str(target), review_scope=scope, design_master=projection,
                       captured_states=review["captured_states"]))
             return 0
         if op in {"feedback", "retrospective"}:

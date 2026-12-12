@@ -335,6 +335,12 @@ def initialize(root, github=False):
     excluded = {root / path for path in index["linked_worktrees"]}
     for project in index["projects"]:
         style_guide.generate(root, project, boundaries, excluded)
+    if (directory / "runtime/design-master").is_dir() or any(p.get("style_guide") for p in index["projects"]):
+        import design_master
+        import design_schedule
+        with design_master.locked(root) as (_, master_index):
+            if any(source["daily"] for source in master_index["sources"].values()):
+                design_schedule.prepare(root)
     path = directory / INDEX
     if path.is_symlink():
         raise ValueError(f"상태 파일이 심볼릭 링크입니다: {path}")
