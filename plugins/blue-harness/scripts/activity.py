@@ -23,7 +23,7 @@ AGENTS = {
     "ui-ux": "UI/UX 설계", "ui-ux-reviewer": "UI/UX 검증",
     "router": "업무 분류", "specification": "기획·명세", "policy": "정책 원본 편집",
     "architect": "기술 설계", "planner": "작업 계획", "preflight": "구현 전 점검",
-    "bug-analysis": "버그 분석", "developer": "개발", "implementer": "단일 작업 구현", "reviewer": "리뷰", "qa": "품질 검증",
+    "bug-analysis": "버그 분석", "developer": "개발", "implementer": "단일 작업 구현", "reviewer": "리뷰", "pr-reviewer": "PR 리뷰 에이전트", "qa": "품질 검증",
 }
 SKILLS = {
     "issue-triage": "담당 이슈 분류", "health-check": "하네스 사용 점검",
@@ -197,9 +197,15 @@ def save_document(db, root, run_id, observed=None):
         with tempfile.NamedTemporaryFile("w", dir=path.parent, encoding="utf-8", delete=False) as stream:
             temp = Path(stream.name)
             try:
-                journal(db, root, run_id, observed, stream=stream, compact=True)
+                import reports
+                import task_folders
+                run, events = journal_snapshot(db, root, run_id, observed)
+                if run and not observed:
+                    reports.unpack(db, run)
+                write_journal(run_id, run, events, stream, compact=True)
                 stream.flush()
                 temp.replace(path)
+                task_folders.publish(db, path.parent.parent, run_id, run, events)
             finally:
                 temp.unlink(missing_ok=True)
     return path

@@ -318,6 +318,8 @@ def main():
         os.chdir(root)
         os.execvp(runtime, [runtime])
     inherited = (agents.get("developer") or agents.get("implementer")) if args.role in workflow.work_scope.ROLES else None
+    if args.role == "pr-reviewer":
+        inherited = agents.get("reviewer")
     runtime = args.runtime or agents.get(args.role) or inherited or args.host or primary
     if args.action == "resolve":
         print(runtime)

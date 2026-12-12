@@ -167,6 +167,23 @@ def platform_coverage(spec, states, files, identified=False, *, affected=False):
     return {"targets": scope, "exceptions": exceptions}
 
 
+def verified_baseline(directory, source, state, hashes):
+    before, original_size = capture(directory, required(state, "before"), state.get("viewport"))
+    receipt_name = str(Path(state["before"]).with_suffix(".capture.json"))
+    receipt = json.loads(local_file(directory, receipt_name).read_text(encoding="utf-8"))
+    if not isinstance(receipt, dict) or receipt.get("source") != str(source) or receipt.get("sha256") != digest(before):
+        raise ValueError("기존 화면의 소스 위치 또는 캡처 근거가 일치하지 않습니다.")
+    files_at_capture = receipt.get("files")
+    if not isinstance(files_at_capture, dict) or not files_at_capture:
+        raise ValueError("기존 화면 캡처의 근거 파일이 빠졌습니다.")
+    for name, sha in files_at_capture.items():
+        if name not in hashes:
+            hashes[name] = digest(local_file(source, name).read_bytes())
+        if hashes[name] != sha:
+            raise ValueError("기존 화면 캡처 이후 소스가 바뀌었습니다.")
+    return before, original_size
+
+
 def render(directory, source, issue="", *, require_platforms=False, require_all_surfaces=False,
            legacy_revisions=(), surface_mode=None):
     spec = json.loads(local_file(directory, "screens.json").read_text(encoding="utf-8"))
@@ -215,19 +232,7 @@ def render(directory, source, issue="", *, require_platforms=False, require_all_
             raise ValueError("각 시안의 수정 범위를 regions에 표시하세요.")
         before = b""
         if kind == "existing":
-            before, original_size = capture(directory, required(state, "before"), state.get("viewport"))
-            receipt_name = str(Path(state["before"]).with_suffix(".capture.json"))
-            receipt = json.loads(local_file(directory, receipt_name).read_text(encoding="utf-8"))
-            if not isinstance(receipt, dict) or receipt.get("source") != str(source) or receipt.get("sha256") != digest(before):
-                raise ValueError("기존 화면의 소스 위치 또는 캡처 근거가 일치하지 않습니다.")
-            files_at_capture = receipt.get("files")
-            if not isinstance(files_at_capture, dict) or not files_at_capture:
-                raise ValueError("기존 화면 캡처의 근거 파일이 빠졌습니다.")
-            for name, sha in files_at_capture.items():
-                if name not in hashes:
-                    hashes[name] = digest(local_file(source, name).read_bytes())
-                if hashes[name] != sha:
-                    raise ValueError("기존 화면 캡처 이후 소스가 바뀌었습니다.")
+            before, original_size = verified_baseline(directory, source, state, hashes)
             if original_size != size:
                 raise ValueError("같은 기기·뷰포트와 배율로 기존 화면과 시안을 캡처하세요.")
             left = figure(before, "현재 화면", [] if identified else state.get("before_regions", []), original_size)

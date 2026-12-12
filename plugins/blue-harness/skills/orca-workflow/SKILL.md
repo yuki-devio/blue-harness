@@ -35,13 +35,20 @@ GitHub 게시 요청은 단독이면 issue-create, 다른 흐름이면 issue-dra
 
 단독 ui-review 요청은 ui_review=true로 시작한다. 구현 전 점검에서 ui_change와 preapproved_rules를 확인한다. 승인된 표현 변경은 workflow visual-baseline --run-id ID --project 경로 --rule-id 규칙 --screen 화면 --file 소스 --check 검사항목으로 기준을 고정한다. 구현 후 QA가 workflow visual-publish로 같은 Run·프로젝트·이슈·작업 트리의 실제 전후 화면을 등록한다. 그 외 UI 변경은 feature·discovery에서 ui-flow를 먼저 수행하고 ui-preview를 실제 작업 소스를 읽는 별도 시안 폴더에 배정한다. ui-ux-review 절차로 생성한 HTML의 경로와 revision을 사용자에게 보여준다. ui-approval에서 실제 사람이 그 판을 승인할 때까지 화면에 의존하는 구현 Dispatch를 보류한다. 수정 의견은 새 시안 Dispatch로 보내고 새 판으로 다시 묻는다. 승인한 경로·revision·상태 ID를 개발·QA Task에 전달한다.
 
+### 독립된 UI 흐름을 한 시안에서 병렬 설계할 때
+
+1. 시안 담당자가 원본 화면을 한 번 확보하고 새 판 폴더에 `screens.json`을 준비한다. 독립적으로 편집할 흐름이 둘 이상이면 반환하는 `pen_flows`에 흐름별 `id`, 할 일 `task`, 담당 상태 ID `states`를 기록한다. 두 흐름이 결합된 최종 상태가 있으면 manifest의 `pen_integration`에 `task`와 `states`로 지정한다. 한 가지 표현 변경이나 단일 흐름은 기존 HTML 시안 절차로 진행한다.
+2. 코디네이터가 `workflow ui-pen-prepare --directory <판 폴더> --plan <설계 결과 JSON>`을 실행한다. 반환된 같은 캔버스의 절대 경로, 해당 워커가 맡은 상태·프레임 ID, 원본 캡처 위치, 스타일 가이드, 고정한 공통 계약을 각 Task에 전달한다. 각 Dispatch는 자기 Claude Code·Codex에서 연결된 Pen MCP로 지정된 프레임 안만 편집하고 실제 작업 결과를 Orca에 반환한다. 코디네이터가 기존 Run에 흐름별 Task를 함께 배정하고 각 시작·완료와 부모 Dispatch를 기록한다. 같은 배정을 로컬 workflow로 다시 시작하지 않는다. 워커가 가져오는 폰트·이미지 등 추가 자료는 판 폴더의 `pen-assets/<흐름 ID>/` 아래 두고 캔버스에서 상대 경로로 참조한다. 배정 전에 Pen 연결을 사용할 수 없으면 담당자가 HTML 경로로 진행한다. 진행 중 연결이 끊어지면 편집본을 보존하고 재연결해 해당 배정을 이어간다.
+3. 각 독립 Dispatch의 성공을 확인한 후 `integration`이 있으면 설계 담당자에게 지정된 합성 프레임을 배정한다. 공통 버튼 상태와 경계 전이처럼 두 흐름이 만나는 동작을 확인한다. 실패·미완료가 있으면 같은 판과 해당 Task에서 이어간다.
+4. 모든 지정 프레임이 완성되면 코디네이터가 `workflow ui-pen-finish --directory <판 폴더>`로 실제 캔버스의 PNG를 비교서에 연결한다. 아래 `ui-import`로 한 번 등록하고, 통합본에 대해 독립 검증과 사용자 승인을 진행한다. 여러 Dispatch가 성공한 것만으로 승인하거나 팀 원본을 수정하지 않는다.
+
 Orca의 각 판은 workflow ui-import --run-id <Orca ID> --source <실제 프로젝트> --directory <판 폴더> --issue-url <담당 이슈 URL>로 하네스 로컬 DB와 HTML 보관소에 등록한다. 이슈가 없는 요청은 --issue-url을 생략한다. interaction 판은 매번 --review-level interaction을 지정하고 전체 플랫폼 검토 요청은 --surface-mode all을 전달한다. 실제 승인 후 같은 명령에 --approved-revision <검토한 SHA-256>을 추가한다. 관련 기존 팀 시안이 있으면 ui-sync-choice에서 정확한 경로를 제시하고 동의 후 workflow design-stage orca:<ID> --revision <SHA> --target <경로>에서 반환한 작업 사본에만 ui-sync를 배정한다. design-propose와 design-review를 차례로 실행해 원본 파일 차이를 사람이 검토한다. 대상이 없거나 건너뛰기를 선택하면 이 배정을 생략한다.
 
 ui-preview와 ui-approval 사이에 **ui-design-review**를 별도 읽기 전용 Dispatch로 배정한다. 설계자와 다른 워커가 현재 시안 revision·상태 ID와 brief의 style_guide를 받아 ui-ux-validation을 수행한다. rework면 해당 findings를 설계자에게 전달해 새 판부터 반복한다. ok를 받은 판만 승인 질문으로 넘긴다. 검증 워커의 결과 JSON을 보관하고 승인 등록 시 --validation-file로 전달한다.
 
 정기점검은 workflow health check의 결과를 audit 워커에 전달한다. 일반 작업도 조정자가 로컬 workflow health list의 해당 프로젝트 미결 제안을 개발자에게 알린다. Orca 배정의 과거 보고서는 Run·Task·Dispatch ID로 남기고 현재 단계에서 필요한 결과와 명시적 결정만 전달한다.
 
-구현 전 점검 brief에는 --issue-url로 원본 라벨을 확인하고, 이번 명시적 담당 범위를 우선한다. 역할이 여러 개인 이슈에서 이번 담당 범위가 불명확하면 질문한다. 확정된 계약·분리된 파일·독립 검증이 있는 역할만 병렬로 열며 백엔드는 화면 검토 중 시작할 수 있다. UI 승인 후 웹·앱을 시작하고 각 구현 brief에 --role backend/frontend/app 중 실제 담당을 지정한다. 전체 합류 후 통합 리뷰·QA를 배정한다. 버그와 회귀 비교는 실제 Dispatch 도구 출력에서 수정 전후 같은 입력과 명령의 관찰값을 확인하고 보고서를 인계한다.
+구현 전 점검 brief에는 --issue-url로 원본 라벨을 확인하고, 이번 명시적 담당 범위를 우선한다. 역할이 여러 개인 이슈에서 이번 담당 범위가 불명확하면 질문한다. 확정된 계약·분리된 파일·독립 검증이 있는 작업은 같은 역할 안에서도 Task를 나누고 한 번에 최대 세 개를 배정한다. 백엔드는 화면 결정과 독립적일 때 검토 중 시작할 수 있다. 한 워커가 결정이나 차단을 보고하면 다른 독립 작업의 종료를 기다리지 말고 해당 원인·질문을 처리한다. UI 승인 후 웹·앱을 시작하고 각 구현 brief에 --role backend/frontend/app 중 실제 담당을 지정한다. 전체 합류 후 통합 리뷰·QA를 배정한다. 버그와 회귀 비교는 실제 Dispatch 도구 출력에서 수정 전후 같은 입력과 명령의 관찰값을 확인하고 보고서를 인계한다.
 
 버그 재현·회귀 기준 검사와 해당 QA를 완료 보고할 때 현재 Dispatch의 실제 Codex JSONL 또는 Claude stream-json 파일을 `announce ... --trace-file <경로>`로 전달한다. CLI가 comparisons와 실제 명령 출력을 대조하고 같은 Run의 작업 보고서 HTML을 등록한다. 외부 실행기가 호환되는 실행 기록을 제공하지 않으면 대기로 남기고 필요한 근거를 알린다.
 

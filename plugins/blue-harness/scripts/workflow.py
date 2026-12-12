@@ -30,10 +30,12 @@ import workers
 import reports
 import regression
 import parallel_work
+import runtime_layout
 import work_scope
 import style_guide
 import ui_review
 import ui_policy
+import ui_pen_parallel
 import ui_source
 import design_changes
 import design_followups
@@ -65,6 +67,9 @@ def arguments(commands):
     parser = commands.add_parser("workflow", help="로컬 업무 흐름 실행·관찰·재개")
     parser.add_argument("--workspace", help="현재 worktree 바깥에서 초기화한 워크스페이스 경로")
     actions = parser.add_subparsers(dest="operation", required=True)
+    organize = actions.add_parser("organize-runtime", help="작업 폴더 색인과 구버전 이슈 자료·잠금 정리를 미리 봅니다.")
+    organize.add_argument("--apply", action="store_true", help="계획을 현재 워크스페이스에 적용합니다.")
+    organize.add_argument("--offline", action="store_true", help="구버전 CLI·외부 기록 도구를 종료한 뒤 참조 없는 자료와 잠금을 이동합니다.")
     actions.add_parser("list")
     actions.add_parser("archive-reports", help="종료된 과거 실행의 검토·검증 보고서를 로컬 HTML로 보관")
     audit = actions.add_parser("health", help="정기점검 또는 기존 지침 유지 결정 기록")
@@ -126,6 +131,11 @@ def arguments(commands):
     design_sync.add_argument("--due", action="store_true", help="일일 갱신 대상만 확인")
     remove = actions.add_parser("design-unlink", help="원본 연결·자동 갱신 해제 및 로컬 이력 보존")
     remove.add_argument("source_id")
+    pen_prepare = actions.add_parser("ui-pen-prepare", help="Orca UI 워커가 나눠 편집할 초안 캔버스와 프레임 배정 준비")
+    pen_prepare.add_argument("--directory", type=Path, required=True, help="screens.json이 있는 이번 판의 작업 폴더")
+    pen_prepare.add_argument("--plan", type=Path, required=True, help="pen_flows를 담은 설계 결과 JSON 또는 흐름 배열")
+    pen_finish = actions.add_parser("ui-pen-finish", help="Orca 워커가 완성한 캔버스의 실제 프레임을 HTML 비교 자료로 내보내기")
+    pen_finish.add_argument("--directory", type=Path, required=True)
     external = actions.add_parser("ui-import", help="외부 Orca 실행에서 검토한 HTML을 로컬 이슈별 이력에 저장")
     external.add_argument("--surface-mode", choices=("affected", "all"))
     external.add_argument("--review-level", choices=("interaction","feature","discovery"), default="feature")
@@ -367,6 +377,8 @@ def record_receipt(db, root, run_id, source, key, note, published=None):
 
 
 def record(db, root, run, message, worker_result=False):
+    import task_folders
+    run["task_folder"] = str(task_folders.directory(workspace.state_dir(root) / "runtime", run["id"]))
     current = run.get("current") or {}
     if run.get("approval") and run["state"] == "waiting" and not run.get("request_id"):
         run["request_id"] = uuid4().hex
@@ -410,14 +422,15 @@ def record(db, root, run, message, worker_result=False):
 
 @contextmanager
 def lock(root, key, *, shared=False, wait=False):
-    name = hashlib.sha256(key.encode()).hexdigest() + ".lock"
-    path = workspace.state_dir(root) / "runtime" / name
-    with path.open("a") as file:
-        try:
-            mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
-            fcntl.flock(file, mode if wait else mode | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise ValueError("이미 해당 실행 또는 프로젝트에서 워크플로우를 실행 중입니다.")
+    runtime = workspace.state_dir(root) / "runtime"
+    with ExitStack() as opened:
+        with runtime_layout.layout_guard(runtime):
+            file = opened.enter_context(runtime_layout.lock_path(runtime, key).open("a"))
+            try:
+                mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+                fcntl.flock(file, mode if wait else mode | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError("이미 해당 실행 또는 프로젝트에서 워크플로우를 실행 중입니다.")
         yield file
 
 
@@ -640,6 +653,9 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
     profile = workspace.profile(root, owner)
     context = dict(task=run["task"], step=step["task"], project=handoff.profile(profile, role), topic=run["topic"],
                    policy=policy, workspace=str(root), working_directory=str(folder), prior=handoff.prior(run["history"], step["id"], role))
+    if run.get("task_folder"):
+        context["task_folder"] = run["task_folder"]
+        context["task_artifacts"] = str(Path(run["task_folder"]) / "artifacts")
     if run.get("continuation") and run["continuation"]["step"] == step["id"]:
         context["continuation"] = run["continuation"]
     if run.get("implementation_roles"):
@@ -713,6 +729,11 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
                 context["previous_preview"]["findings"] = previous_preview.get("validation", {}).get("findings", [])
             context["ownership_file"] = str(workspace.state_dir(root) / "ownership.json")
             context["design_candidates"] = ui_review.design_candidates(root)
+    if step["id"] == "ui-preview":
+        import ui_pen_canvas
+        run["ui_draft"] = str(worker_directory)
+        cfg = ui_policy.settings(root, owner)
+        context["pen_parallel_available"] = cfg.get("pen_parallel", True) and ui_pen_canvas.available()
     if run.get("approved_ui"):
         ui_review.verify_board(run["approved_ui"])
         approved = run["approved_ui"]
@@ -885,6 +906,26 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
         except (OSError, ValueError) as exc:
             result.update(status="blocked", summary=str(exc), reason=str(exc))
     if step["id"] == "ui-preview" and result["status"] == "ok":
+        result.pop("pen_canvas", None)
+        if result.get("pen_flows"):
+            if not context["pen_parallel_available"]:
+                raise ValueError("Pen 병렬 편집기를 사용할 수 없습니다. 이 시안은 HTML 경로로 준비하세요.")
+            runtimes = cfg.get("pen_runtimes", [])
+            if run.get("ui_runtime"):
+                runtimes = [runtime] * (len(runtimes) or 3)
+
+            def pen_event(child, state, detail):
+                record(db, root, run, workers.message(child, state, detail, location=location,
+                                                      routed_by=worker["worker"]))
+
+            try:
+                outcome = ui_pen_parallel.design(worker_directory, context, result["pen_flows"], invoke,
+                                                 runtime, runtimes, observer, pen_event, project_rules)
+            except (ValueError, OSError) as exc:
+                outcome = dict(status="blocked", summary=str(exc), reason=str(exc))
+            if outcome["status"] != "ok":
+                return outcome
+            result["pen_canvas"] = outcome["pen_canvas"]
         review = ui_review.render(worker_directory, folder, run.get("work_issue", ""),
                                   require_platforms=step.get("platform_review", False),
                                   require_all_surfaces=step.get("all_surface_review", False),
@@ -906,6 +947,8 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
             scope = team_design.scope(root, targets, manifest.get("design_scope"), run["task"][:180])
             review["design_scope"] = scope
             review["design_targets"] = {k:v for k,v in targets.items() if scope[k]["present"]}
+        if result.get("pen_canvas"):
+            review["pen_canvas"] = result["pen_canvas"]
         result["ui_preview"] = review
     if step["id"] == "ui-design-review" and result["status"] in ("ok", "rework"):
         result["validation"] = ui_review.validation(result, preview, guide, root, previous_validation)
@@ -992,20 +1035,22 @@ def finish_policy_change(db, root, run):
     record(db, root, run, handoff)
 
 
-def dispatch_roles(db, root, run, settings, roles):
+def dispatch_roles(db, root, run, settings, lanes):
     batch = run["parallel"]
     source = Path(run["directory"])
     owner = destination(root, run)[0]
-    for role in roles:
-        if role not in batch["jobs"]:
+    for lane in lanes:
+        if lane not in batch["jobs"]:
+            task = batch["tasks"][lane]
+            role = task.get("role", lane)
             runtime = provider(root, owner, role, run["host"], False, settings)
             project_rules = rules.resolve(owner, role, "implement-step", run["workflow"], "implement")
             project = owner.relative_to(root).as_posix()
-            memory = knowledge.context(db, project, role, batch["tasks"][role]["task"], run=run["id"])
-            key = parallel_work.prepare(root, run, source, role, runtime, project_rules, project, memory)
-            batch["jobs"][role] = key
+            memory = knowledge.context(db, project, role, task["task"], run=run["id"])
+            key = parallel_work.prepare(root, run, source, lane, runtime, project_rules, project, memory)
+            batch["jobs"][lane] = key
             record(db, root, run, activity.AGENTS[role] + " 작업 사본 준비 · " + key)
-        parallel_work.launch(root, run["id"], batch["jobs"][role])
+        parallel_work.launch(root, run["id"], batch["jobs"][lane])
 
 
 def join_roles(db, root, run, settings, locks, held):
@@ -1016,15 +1061,27 @@ def join_roles(db, root, run, settings, locks, held):
         held.add(source)
     run["directory"] = str(source)
     run.update(state="running", current={"step":"implement"})
-    dispatch_roles(db, root, run, settings, batch["tasks"])
-    summaries = []
-    for role, key in batch["jobs"].items():
-        result = parallel_work.wait_result(root, run["id"], key)
-        summaries.append(activity.AGENTS[role] + " · " + result["summary"])
-        if result["status"] != "ok":
-            # No draft is applied until every worker succeeds. Keep it for diagnosis.
-            batch["retry_role"] = role
-            return result
+    # A resumed coordinator may find a prepared job whose process was never launched.
+    dispatch_roles(db, root, run, settings, list(batch["jobs"]))
+    summaries = {}
+    while len(summaries) < len(batch["tasks"]):
+        for lane, key in batch["jobs"].items():
+            if lane in summaries:
+                continue
+            result = parallel_work.result_if_ready(root, run["id"], key)
+            if result is None:
+                continue
+            if result["status"] != "ok":
+                batch["retry_role"] = lane
+                return result
+            role = batch["tasks"][lane].get("role", lane)
+            summaries[lane] = activity.AGENTS[role] + " · " + result["summary"]
+        slots = parallel_work.MAX_ACTIVE - (len(batch["jobs"]) - len(summaries))
+        queued = [lane for lane in batch["tasks"] if lane not in batch["jobs"]]
+        if slots > 0 and queued:
+            dispatch_roles(db, root, run, settings, queued[:slots])
+        elif len(summaries) < len(batch["tasks"]):
+            time.sleep(0.15)
     try:
         parallel_work.integrate(root, run, source)
     except ValueError as exc:
@@ -1032,7 +1089,7 @@ def join_roles(db, root, run, settings, locks, held):
         return dict(status="blocked", summary=str(exc) + " 재개하면 담당 범위의 현재 원본에서 순차 구현합니다.")
 
     batch["joined"] = True
-    return dict(status="ok", summary="역할별 구현 합류 · " + "\n".join(summaries))
+    return dict(status="ok", summary="역할별 구현 합류 · " + "\n".join(summaries[lane] for lane in batch["tasks"]))
 
 
 def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
@@ -1071,8 +1128,9 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                     record(db, root, run, "화면 기준 확인 대기 · " + str(exc))
                     return
             batch = run.get("parallel")
-            if batch and "backend" in batch["tasks"] and step["id"] in {"ui-flow", "ui-preview", "implementation-plan"}:
-                dispatch_roles(db, root, run, settings, ["backend"])
+            if batch and not batch.get("joined") and step["id"] in {"ui-flow", "ui-preview", "implementation-plan"}:
+                backend = [lane for lane, task in batch["tasks"].items() if task.get("role", lane) == "backend"]
+                dispatch_roles(db, root, run, settings, backend[:parallel_work.MAX_ACTIVE])
             if step["id"] == "implement" and len(run.get("implementation_roles", [])) == 1:
                 step = dict(step, agent=run["implementation_roles"][0])
             if "approval" in step:
@@ -1394,6 +1452,9 @@ def command(args, root, default_project, invoke, settings):
 
 def command_once(args, root, default_project, invoke, settings):
     op = args.operation
+    if op == "organize-runtime":
+        emit(runtime_layout.organize(root, args.apply, args.offline))
+        return 0
     if op == "list":
         emit(NAMES)
         return 0
@@ -1569,6 +1630,15 @@ def command_once(args, root, default_project, invoke, settings):
                 row["path"] = str(workspace.state_dir(root) / "runtime/ui-reviews" / row["path"])
             emit(rows)
             return 0
+        if op in ("ui-pen-prepare", "ui-pen-finish"):
+            import ui_pen_orca
+            directory = args.directory.resolve()
+            with lock(root, "orca-pen:" + str(directory)):
+                if op == "ui-pen-prepare":
+                    emit(ui_pen_orca.prepare(directory, args.plan))
+                else:
+                    emit(ui_pen_orca.finish(directory))
+            return 0
         if op == "ui-import":
             if not args.run_id.strip() or not re.fullmatch(r"[0-9a-f]{64}", args.approved_revision or "0"*64):
                 raise ValueError("Orca Run ID와 검토한 판의 SHA-256을 확인하세요.")
@@ -1577,6 +1647,9 @@ def command_once(args, root, default_project, invoke, settings):
                 issues.linked_issue(args.issue_url)
             registered = {row[0] for row in db.execute("SELECT revision FROM ui_reviews WHERE run=?", (run_id,))}
             source = args.source.resolve()
+            draft = args.directory.resolve()
+            if (draft / "orca-pen-plan.json").exists():
+                admission.enter_context(lock(root, "orca-pen:" + str(draft), wait=True))
             if args.project:
                 owner = workspace.local_path(root, args.project, directory=True)
             elif source == root or root in source.parents:
@@ -1630,6 +1703,11 @@ def command_once(args, root, default_project, invoke, settings):
             if target.resolve() != target:
                 raise ValueError("시안 저장 경로를 확인하세요.")
             target.parent.mkdir(parents=True, exist_ok=True)
+            pen_canvas = None
+            if (draft / "orca-pen-plan.json").exists():
+                import ui_pen_orca
+                admission.enter_context(lock(root, "orca-pen-archive:" + str(target), wait=True))
+                pen_canvas = ui_pen_orca.archive(draft, target.parent)
             data = Path(review["path"]).read_bytes()
             with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as out:
                 out.write(data)
@@ -1657,7 +1735,9 @@ def command_once(args, root, default_project, invoke, settings):
                         requirement = team_design.scope(root, targets, manifest.get("design_scope"), "승인판의 화면 변경")
                         team_design.record_scope(root, db, run_id, version, targets, requirement, args.issue_url)
             projection = design_master.queue_projection(root) if args.approved_revision else None
-            emit(dict(run=run_id, revision=version, path=str(target), review_scope=scope, design_master=projection,
+            progress = "독립 검증 통과" if args.validation_file and not args.approved_revision and report["status"] == "ok" else status
+            record_receipt(db, root, run_id, "Orca", f"ui:{version}:{progress}", f"시안 {progress} · {version[:12]} · {target}")
+            emit(dict(run=run_id, revision=version, path=str(target), pen_canvas=pen_canvas, review_scope=scope, design_master=projection,
                       captured_states=review["captured_states"]))
             return 0
         if op in {"feedback", "retrospective"}:
@@ -2058,7 +2138,9 @@ def command_once(args, root, default_project, invoke, settings):
                     run["requested_roles"] = args.role
                 if run.get("parallel", {}).get("retry_role"):
                     batch = run["parallel"]
-                    batch["jobs"].pop(batch.pop("retry_role"), None)
+                    lane = batch.pop("retry_role")
+                    batch["jobs"].pop(lane, None)
+                    batch["tasks"][lane]["resume"] = {"reason": run.get("reason", ""), "answer": args.answer}
                 needs_approval = activity.needs_approval(run)
                 revising = getattr(args, "revise", False)
                 ui_gate = (run.get("current") or {}).get("step") == "ui-approval" and run["state"] == "waiting"

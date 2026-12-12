@@ -9,7 +9,6 @@ import stat
 import subprocess
 import sys
 import tempfile
-import time
 from uuid import uuid4
 
 import activity
@@ -20,6 +19,7 @@ import workers
 import workspace
 
 PLUGIN = Path(__file__).resolve().parents[1]
+MAX_ACTIVE = 3
 
 
 def path_for(folder, name):
@@ -41,9 +41,10 @@ def plan(value, roles, folder):
         return None
     selected = {}
     claimed = set()
+    counts = {}
     for task in tasks:
         role = task.get("role")
-        if (role not in roles or role in selected or task.get("independent") is not True
+        if (role not in roles or task.get("independent") is not True
                 or not all(isinstance(task.get(k), str) and task[k].strip() for k in ("task", "verify"))):
             return None
         files = task.get("files")
@@ -55,8 +56,10 @@ def plan(value, roles, folder):
             if any(key == p or p in key.parents or key in p.parents for p in claimed):
                 return None
             claimed.add(key)
-        selected[role] = {k:task[k] for k in ("task","verify","files")}
-    if set(selected) == set(roles):
+        counts[role] = counts.get(role, 0) + 1
+        lane = role if counts[role] == 1 else f"{role}-{counts[role]}"
+        selected[lane] = {k: task[k] for k in ("role", "task", "verify", "files")}
+    if set(counts) == set(roles):
         return dict(contract=value["contract"], tasks=selected, jobs={})
     return None
 
@@ -80,9 +83,10 @@ def job_folder(root, run, key):
     return folder
 
 
-def prepare(root, run, source, role, runtime, project_rules, project, memory):
+def prepare(root, run, source, lane, runtime, project_rules, project, memory):
     batch = run["parallel"]
-    task = batch["tasks"][role]
+    task = batch["tasks"][lane]
+    role = task.get("role", lane)
     key = uuid4().hex[:16]
     folder = job_folder(root, run["id"], key)
     draft = folder / "work"
@@ -95,12 +99,14 @@ def prepare(root, run, source, role, runtime, project_rules, project, memory):
         if origin.exists():
             shutil.copy2(origin, target)
         before[name] = fingerprint(target)
-    worker = dict(kind="cli", worker=key, parent=run["id"], step="implement-"+role,
+    worker = dict(kind="cli", worker=key, parent=run["id"], step="implement-"+lane,
                   role=role, skill="implement-step", runtime=runtime)
     context = dict(task=task["task"], verify=task["verify"], files=task["files"], contract=batch["contract"],
                    source_directory=str(source), working_directory=str(draft), project_rules=project_rules,
                    work_issue=run.get("work_issue"), policy=run.get("applied_policies", []),
                    implementation_plan=run.get("implementation_plan", []))
+    if task.get("resume"):
+        context["resume"] = task["resume"]
     if role != "backend" and run.get("ui_source"):
         context["ui_source"] = run["ui_source"]
     if run.get("team_pins"):
@@ -150,19 +156,19 @@ def discard(root, run):
     return batch
 
 
-def wait_result(root, run_id, key):
+def result_if_ready(root, run_id, key):
     folder = job_folder(root, run_id, key)
-    while not (folder / "result.json").exists():
-        with (folder / "lease").open("a") as lease:
-            try:
-                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                pass
-            else:
-                if not (folder / "result.json").exists():
-                    return dict(status="blocked", summary="병렬 워커가 결과 없이 종료됐습니다. 작업 사본과 로그를 확인하세요.")
-        time.sleep(0.15)
-    return workspace.read_object(folder / "result.json")
+    result = folder / "result.json"
+    if result.exists():
+        return workspace.read_object(result)
+    with (folder / "lease").open("a") as lease:
+        try:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return None
+        if result.exists():
+            return workspace.read_object(result)
+        return dict(status="blocked", summary="병렬 워커가 결과 없이 종료됐습니다. 작업 사본과 로그를 확인하세요.")
 
 
 def integrate(root, run, source):

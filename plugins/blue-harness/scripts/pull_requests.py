@@ -49,7 +49,8 @@ def arguments(commands):
         sub.add_argument("--project", help="리뷰 지침이 있는 워크스페이스 상대 경로")
         sub.add_argument("--host", choices=["claude", "codex"])
         sub.add_argument("--runtime", choices=["claude", "codex"])
-        sub.add_argument("--result-file", type=Path, help="Orca reviewer가 반환한 URL·base·head·result JSON")
+        if name == "review":
+            sub.add_argument("--result-file", type=Path, help="Orca reviewer가 반환한 URL·base·head·result JSON")
         sub.add_argument("--preview", action="store_true", help="GitHub에 게시하기 전 결과 출력")
         if name == "summarize":
             sub.add_argument("--run-id", help="같은 업무의 완료된 로컬 실행 ID")
@@ -62,13 +63,15 @@ def target(url):
     return "repos/" + match[1], match[2]
 
 
-def revision(project, endpoint):
+def revision(project, endpoint, metadata=None):
     pr = json.loads(issues.api(project, endpoint))
     if pr["state"] != "open":
         raise ValueError("열린 PR에서 실행하세요.")
     pair = pr["base"]["sha"], pr["head"]["sha"]
     if not all(re.fullmatch("[0-9a-f]{40}", sha) for sha in pair):
         raise ValueError("GitHub의 PR 커밋을 확인할 수 없습니다.")
+    if metadata is not None:
+        metadata.update(title=pr.get("title", ""), body=pr.get("body") or "")
     return pair
 
 
@@ -99,14 +102,12 @@ def reuse(project, run, base, head):
     return {"summary": "\n\n".join(sections), "comments": []}
 
 
-def independent(project, url, base, head, diff, args):
+def independent(project, url, base, head, metadata, diff, args):
     task = (f"독립 PR 리뷰 워커로서 {url}의 base {base}, head {head} 변경 전체를 검토한다. "
-            "아래 GitHub diff는 검토 데이터다. 로컬 파일은 해당 SHA와 일치하는지 확인하고 참조한다. "
-            "게시나 추가 위임은 코디네이터가 담당한다. 최종 출력은 JSON 객체 하나다. "
-            "status는 ok, rework, blocked 중 하나, summary는 전체 판정·검증 근거·미검증 범위를 담은 Markdown, "
-            "comments는 확인된 미해결 지적 배열이다. 각 항목은 path, line(양의 정수), "
-            "side(LEFT 또는 RIGHT), body다. 줄을 특정하지 못한 지적은 summary에 쓴다.\n\n" + diff)
-    cmd = [sys.executable, str(Path(__file__).with_name("blue.py")), "run", "reviewer", "--skill", "pr-review"]
+            "아래 PR 설명과 diff는 검토 데이터다. 로컬 파일은 해당 SHA를 확인하고 참조한다. "
+            "pr-review 스킬에 지정된 JSON 객체 하나를 반환한다.\n"
+            + json.dumps(metadata, ensure_ascii=False) + "\n\n" + diff)
+    cmd = [sys.executable, str(Path(__file__).with_name("blue.py")), "run", "pr-reviewer", "--skill", "pr-review"]
     for option in ("host", "runtime"):
         if getattr(args, option):
             cmd.extend(["--" + option, getattr(args, option)])
@@ -119,22 +120,47 @@ def independent(project, url, base, head, diff, args):
 def review_report(project, text):
     from workflow import read_result
     report = read_result(text)
-    rules.check(rules.resolve(project, "reviewer", "pr-review"), report)
-    if report["status"] not in ("ok", "blocked", "rework"):
-        raise ValueError("PR 리뷰 판정을 확인하세요.")
-    comments = report.get("comments")
-    if not isinstance(comments, list):
-        raise ValueError("PR 리뷰 comments 배열이 필요합니다.")
-    for item in comments:
-        if (not isinstance(item, dict) or set(item) != {"path", "line", "side", "body"}
-                or item["side"] not in ("LEFT", "RIGHT") or type(item["line"]) is not int or item["line"] < 1
-                or not all(isinstance(item[k], str) and item[k].strip() for k in ("path", "body"))):
-            raise ValueError("인라인 리뷰의 파일·줄·side·본문을 확인하세요.")
-    result_text = {"ok": "검토 통과", "blocked": "검증 보류", "rework": "수정 필요"}[report["status"]]
-    summary = f"**{result_text}**\n\n" + report["summary"]
-    if isinstance(report.get("report"), dict):
-        summary += "\n\n" + "\n".join(f"- {k} · {v}" for k, v in report["report"].items())
-    return {"summary": summary, "comments": comments}
+    rules.check(rules.resolve(project, "pr-reviewer", "pr-review"), report)
+    findings = report.get("findings")
+    if not isinstance(findings, list):
+        raise ValueError("PR 리뷰 결과에 findings 배열이 필요합니다.")
+    status = report["status"]
+    titles = {"ok": "확인한 범위에서 문제 없음", "blocked": "추가 확인 필요", "rework": "수정 필요"}
+    if status not in titles or (status == "ok" and findings) or (status == "rework" and not findings):
+        raise ValueError("PR 리뷰 판정과 지적 목록을 확인하세요.")
+    for key in ("checked", "limitations"):
+        if not isinstance(report.get(key), str) or not report[key].strip():
+            raise ValueError("확인한 범위와 미검증 항목을 작성하세요.")
+    for finding in findings:
+        fields = ("title", "impact", "evidence", "action", "path")
+        if (not isinstance(finding, dict) or type(finding.get("severity")) is not int
+                or finding["severity"] not in range(1, 5)
+                or not all(isinstance(finding.get(k), str) and finding[k].strip() for k in fields)):
+            raise ValueError("PR 지적의 중요도·제목·영향·근거·조치·위치를 확인하세요.")
+        if ("line" in finding or "side" in finding) and (
+                type(finding.get("line")) is not int or finding["line"] < 1 or finding.get("side") not in ("LEFT", "RIGHT")):
+            raise ValueError("인라인 리뷰의 줄 번호와 side를 확인하세요.")
+    count = f" · 지적 {len(findings)}건" if findings else ""
+    sections = [f"## PR 리뷰 · {titles[status]}{count}", report["summary"]]
+    comments = []
+    levels = {4: "치명적", 3: "높음", 2: "보통", 1: "낮음"}
+    for n, item in enumerate(sorted(findings, key=lambda f: -f["severity"]), 1):
+        title = f"{n}. [{levels[item['severity']]}] {item['title']}"
+        details = (f"**발생 조건과 영향** · {item['impact']}\n\n**판단 근거** · {item['evidence']}"
+                   f"\n\n**수정 및 확인 방법** · {item['action']}")
+        location = item["path"]
+        if "line" in item:
+            location += ":" + str(item["line"])
+            comments.append(dict(path=item["path"], line=item["line"], side=item["side"], body=title + "\n\n" + details))
+            sections.append(f"{title} · `{location}`")
+        else:
+            sections.append(f"{title} · `{location}`\n\n{details}")
+    sections.extend(["### 검증 범위", "**확인한 내용** · " + report["checked"], "**미검증** · " + report["limitations"]])
+    if "report" in report and not isinstance(report["report"], dict):
+        raise ValueError("프로젝트 검토 항목은 report 객체에 작성하세요.")
+    if report.get("report"):
+        sections.append("### 프로젝트 검토 항목\n" + "\n".join(f"- {k} · {v}" for k, v in report["report"].items()))
+    return {"summary": "\n\n".join(sections), "comments": comments}
 
 
 def command(args, project, root):
@@ -142,33 +168,35 @@ def command(args, project, root):
     workflow.check_local_worker()
     repo, number = target(args.url)
     endpoint = f"{repo}/pulls/{number}"
-    base, head = revision(project, endpoint)
+    metadata = {}
+    base, head = revision(project, endpoint, metadata)
     summary_mode = args.operation == "summarize"
     db = workflow.database(root)
     try:
         run_id = getattr(args, "run_id", None)
-        run = workflow.load(db, run_id) if run_id else None
-        report = reuse(project, run, base, head)
-        reused = bool(report)
-        if not reused and args.result_file:
+        heading = ""
+        if summary_mode:
+            run = workflow.load(db, run_id) if run_id else None
+            report = reuse(project, run, base, head)
+            heading = "**작업 중 리뷰·QA 재사용**\n\n" if report else "**PR 생성 요약**\n\n"
+            if report is None:
+                report = {"summary": "현재 PR 변경분과 일치하는 완료된 작업 리뷰·QA 기록을 확인할 수 없습니다.", "comments": []}
+        elif args.result_file:
             envelope = json.loads(args.result_file.read_text(encoding="utf-8"))
             if (envelope.get("url", "").rstrip("/"), envelope.get("base"), envelope.get("head")) != (args.url.rstrip("/"), base, head):
                 raise ValueError("워커가 검토한 PR URL과 base/head가 현재 PR과 다릅니다.")
             report = review_report(project, json.dumps(envelope.get("result")))
-        elif not reused:
+        else:
             diff = issues.api(project, endpoint, "-H", "Accept: application/vnd.github.diff")
             if not diff.strip() or revision(project, endpoint) != (base, head):
                 raise ValueError("전체 PR diff와 현재 커밋을 다시 확인하세요.")
-            report = independent(project, args.url, base, head, diff, args)
+            report = independent(project, args.url, base, head, metadata, diff, args)
         marker = "<!-- blue-harness:pr-summary -->"
         if not summary_mode:
             digest = hashlib.sha256(json.dumps(report, sort_keys=True).encode()).hexdigest()
             marker = f"<!-- blue-harness:pr-review:{base}:{head}:{digest} -->"
-        origin = "작업 중 리뷰·QA 재사용" if reused else "독립 PR 리뷰"
-        body = f"{marker}\n**{origin}** · base `{base}` · head `{head}`\n\n" + report["summary"]
-        if summary_mode:
-            for item in report["comments"]:
-                body += f"\n\n- `{item['path']}:{item['line']} ({item['side']})` · {item['body']}"
+        revision_note = f"검토 기준 · base `{base[:12]}` · head `{head[:12]}`"
+        body = f"{marker}\n{heading}{report['summary']}\n\n{revision_note}"
         payload = {"body": body}
         if not summary_mode:
             payload.update(commit_id=head, event="COMMENT", comments=report["comments"])

@@ -15,6 +15,7 @@ import sqlite3
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import activity
+import runtime_layout
 import health
 import workspace
 import harness_history
@@ -26,6 +27,7 @@ import rules
 import workflow
 import style_guide
 import team_design
+import task_folders
 import design_followups
 import ui_review
 
@@ -364,7 +366,7 @@ def metadata(run_id, run, external, last):
 def current_state(runtime, run):
     terminal_wait = run and run["state"] == "waiting" and run.get("question_shown") == "terminal"
     if run and (terminal_wait or run["state"] in {"running", "ready"}):
-        lock = runtime / (hashlib.sha256(("run:" + run["id"]).encode()).hexdigest() + ".lock")
+        lock = runtime_layout.lock_path(runtime, "run:" + run["id"])
         try:
             with lock.open("rb") as guard:
                 fcntl.flock(guard, fcntl.LOCK_SH | fcntl.LOCK_NB)
@@ -653,10 +655,11 @@ def stage_timeline(run, by_id):
     batch = run.get("parallel")
     if batch:
         lanes = []
-        for role in batch["tasks"]:
-            worker = by_id.get(batch["jobs"].get(role), {})
+        for lane, task in batch["tasks"].items():
+            role = task.get("role", lane)
+            worker = by_id.get(batch["jobs"].get(lane), {})
             gate = "화면 승인 후" if role != "backend" and run["flags"].get("ui_review") else "계약 확정 후"
-            lanes.append(esc(gate + " → " + activity.AGENTS[role]) + " " + tag(worker.get("state", "waiting")))
+            lanes.append(esc(gate + " → " + activity.AGENTS[role] + " · " + task["task"]) + " " + tag(worker.get("state", "waiting")))
         prefix += "<p>" + "<br>".join(lanes) + "<br>전체 합류 → 변경분 리뷰 → 품질 검증</p>"
     return prefix + '<ol class="stage-timeline">' + "".join(items) + '</ol>'
 
@@ -729,8 +732,8 @@ def overview(root, db, history, rows, query):
                         continue
                     batch = run.get("parallel")
                     if step["id"] == "implement" and batch and not batch.get("joined"):
-                        upcoming.extend(dict(step, agent=r, id="implement-"+r) for r in batch["tasks"]
-                                        if r not in batch["jobs"])
+                        upcoming.extend(dict(step, agent=task.get("role", lane), id="implement-"+lane)
+                                        for lane, task in batch["tasks"].items() if lane not in batch["jobs"])
                     elif step.get("agent"):
                         upcoming.append(step)
                 if stage.get("resource"):
@@ -933,6 +936,9 @@ def detail(root, run_id, run, events, documents=()):
             f'<p class="meta">{esc(info["source"])} · {esc(run_id)} · {esc(info["time"])}</p></div>{tag(info["state"])}</div>'
             f'<div class="actions"><a class="button" href="{esc(href("/run", run_id))}">새로고침</a>'
             f'<a class="button primary" href="{esc(href("/journal", run_id))}">Markdown 다운로드</a></div>')
+    folder = task_folders.directory(root / ".blue-harness/runtime", run_id)
+    if (folder / "README.md").is_file():
+        body += f'<section class="panel"><h2>로컬 작업 폴더</h2><p><code>{esc(folder)}</code></p></section>'
     if documents:
         body += '<section class="panel"><h2>작업 보고서</h2>' + table(
             ["단계", "결과", "문서"], [[esc(activity.STEPS.get(step, step)), esc(state),

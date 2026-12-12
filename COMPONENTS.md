@@ -23,6 +23,7 @@
 | [developer · 개발 에이전트](plugins/blue-harness/agents/developer.md) | 승인된 작업을 구현·검사하고 리뷰에 넘긴다. | “승인된 주문 취소 Step을 구현하고 검사해 줘.” | 구현 전 점검에서 남은 작업이 있을 때, 또는 리뷰·QA가 수정을 요청해 구현 단계로 돌아올 때 |
 | [implementer · 단일 작업 구현 에이전트](plugins/blue-harness/agents/implementer.md) | 단일 요청의 선행 점검·수정·검증을 맡는다. | “implementer로 이 입력 오류 하나만 수정하고 테스트해 줘.” | 역할을 지정한 단일 호출에서 실행된다. 기본 구현 워크플로우의 구현 담당은 developer다. |
 | [reviewer · 리뷰 에이전트](plugins/blue-harness/agents/reviewer.md) | 변경을 독립 검토해 결함·재현 조건·재작업 여부를 보고한다. | “현재 변경분을 리뷰하고 회귀 위험을 짚어 줘.” | 구현 흐름에서 QA 직전에 코드를 검토할 때, 또는 신규 기능·정책·기술 변경에서 이슈 초안을 쓰기 전에 문서를 검토할 때 |
+| [pr-reviewer · PR 리뷰 에이전트](plugins/blue-harness/agents/pr-reviewer.md) | 지정한 PR의 커밋을 독립 검토해 한국어 판정·줄별 지적·검증 범위를 반환한다. | “PR #57을 리뷰해 줘.” | 특정 PR 리뷰를 명시적으로 요청했을 때 |
 | [qa · 품질 검증 에이전트](plugins/blue-harness/agents/qa.md) | 실제 이용 경로를 검사해 통과 증거나 실패 재현 절차를 남긴다. | “Flutter 앱에서 마지막 허용일과 그다음 날의 환불 동작을 검증해 줘.” | 구현 흐름에서 리뷰를 통과한 뒤 인수 조건을 검증할 때 |
 
 `bug-fix`는 결함 재현 후 `implementation`을 이어서 실행하므로 코드 리뷰와 QA도 거친다. `decision-resolution`은 사용자 승인 후 `policy-change`를 이어서 실행하므로 정책 원본 편집과 문서 리뷰도 거친다.
@@ -51,6 +52,8 @@
 | implementer | 기존 동작, 필요한 최소 수정, 재현 입력과 검증 결과 |
 | reviewer | 의도·설계·작업 범위·검증 판정, 심각도순 지적과 위치, 재현 근거 |
 | qa | 입력·환경·기대값·관찰값·증거, 실패 재현과 미검증 경로 |
+
+PR 전용 리뷰는 코드 작성자가 영향을 이해할 수 있게 사유와 중요도를 밝히고, 실제 변경에서 근거를 재확인하며, 명시적 리뷰 명령으로 구조화된 결과를 게시한다. [Google 리뷰 댓글 가이드](https://google.github.io/eng-practices/review/reviewer/comments.html) · [Anthropic 코드 리뷰 스킬](https://github.com/anthropics/claude-plugins-official/blob/main/plugins/code-review/commands/code-review.md) · [PR-Agent](https://github.com/The-PR-Agent/pr-agent)
 
 참고한 `jha0313/skills_repo`의 `pr-review-lite`는 저장소별 규칙 ID와 실제 확인 방법을 연결하고, 변경 자체의 위험을 코드로 계산한 뒤 의도·아키텍처·테스트를 따로 평가한다. Blue Harness에는 프로젝트의 기존 `REVIEW.md`를 읽어 근거를 인용하는 방식과 관점별 평가표를 적용했다. 위 0~4는 Blue Harness의 결함 심각도 기준이다. [원본 리뷰 절차](https://github.com/jha0313/skills_repo/blob/7047d5e693b910b53489a55fb1dd361d21098c01/pr-review-lite/SKILL.md) · [원본 점수 계산](https://github.com/jha0313/skills_repo/blob/7047d5e693b910b53489a55fb1dd361d21098c01/pr-review-lite/kit/review.py)
 

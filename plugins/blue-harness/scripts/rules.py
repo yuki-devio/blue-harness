@@ -72,10 +72,12 @@ def resolve(project, role, skill=None, workflow=None, step=None):
         for scope, key in zip(SCOPES, (workflow, role, skill, f"{workflow}/{step}")):
             if scope == "roles" and role in ("backend", "frontend", "app") and "developer" in config.get(scope, {}):
                 sections.append((prefix + "roles.developer", config[scope]["developer"]))
+            if scope == "roles" and role == "pr-reviewer" and "reviewer" in config.get(scope, {}):
+                sections.append((prefix + "roles.reviewer", config[scope]["reviewer"]))
             if key in config.get(scope, {}):
                 sections.append((f"{prefix}{scope}.{key}", config[scope][key]))
     result = {}
-    if role == "reviewer" and (project / "REVIEW.md").is_file():
+    if role in ("reviewer", "pr-reviewer") and (project / "REVIEW.md").is_file():
         sections.insert(0, ("REVIEW.md", {"instruction_files": ["REVIEW.md"]}))
     for name, raw in sections:
         rule = normalize(project, name, raw)

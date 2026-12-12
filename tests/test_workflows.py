@@ -43,9 +43,18 @@ if "files" in context and "source_directory" in context and os.environ.get("PARA
     import time
     role = json.loads(os.environ["BLUE_HARNESS_OBSERVER"])["worker"]["role"]
     marks = Path(os.environ["PARALLEL_MARKERS"])
-    (marks / role).touch()
+    marker = context["task"] if "PARALLEL_TASK_NAMES" in os.environ else role
+    expected = os.environ.get("PARALLEL_TASK_NAMES", "backend,frontend,app").split(",")
+    (marks / marker).touch()
+    if os.environ.get("PARALLEL_WAIT_FOR_ANSWER"):
+        if marker == "ask" and "resume" not in context:
+            print(json.dumps({"status":"blocked", "summary":"확정된 다운로드 형식이 필요합니다."}))
+            sys.exit()
+        if marker == "ask":
+            assert context["resume"]["answer"] == "CSV"
+        expected.append("release")
     deadline = time.monotonic() + 12
-    while not all((marks / r).exists() for r in ["backend", "frontend", "app"]):
+    while not all((marks / r).exists() for r in expected):
         assert time.monotonic() < deadline
         time.sleep(.05)
     for filename in context["files"]:
@@ -1084,6 +1093,47 @@ print(json.dumps(dict(obj,id=identifier,created_at='2026-12-08T10:00:00Z')))
         self.assertEqual(done["state"],"completed",done)
         for role in roles:
             self.assertEqual((self.app/(role+".txt")).read_text(), role)
+
+    def test_independent_tasks_with_the_same_role_join_before_review(self):
+        marks = self.root.parent / "parallel-fe"
+        marks.mkdir()
+        self.env.update(PARALLEL_MARKERS=str(marks), PARALLEL_TASK_NAMES="filter,download")
+        tasks = [dict(role="frontend", task=name, verify=name + " test",
+                      files=[name + ".txt"], independent=True) for name in ("filter", "download")]
+        self.responses(answer(implementation_roles=["frontend"], parallel_plan=dict(contract="사용자 목록 조회", tasks=tasks),
+                              flags=dict(implementation_design=False, implementation_plan=False, ui_review=False)),
+                       answer(), answer(evidence=["통합 검사"]))
+        run = json.loads(self.call("start", "implementation", "--project", "app",
+                                   "--role", "frontend", "--task", "사용자 목록 기능 구현").stdout)
+        self.assertEqual(run["state"], "completed", run)
+        job_files = (self.root / ".blue-harness/runtime/parallel" / run["id"]).glob("*/job.json")
+        jobs = [json.loads(path.read_text())["worker"] for path in job_files]
+        self.assertEqual({job["step"] for job in jobs}, {"implement-frontend", "implement-frontend-2"})
+        self.assertTrue(all(job["role"] == "frontend" for job in jobs))
+        for task in tasks:
+            self.assertEqual((self.app / task["files"][0]).read_text(), "frontend")
+        self.assertTrue(all((marks / name).exists() for name in ("filter", "download")))
+
+    def test_parallel_blocked_lane_returns_before_slow_lane_and_resumes(self):
+        marks = self.root.parent / "parallel-control"
+        marks.mkdir()
+        self.env.update(PARALLEL_MARKERS=str(marks), PARALLEL_TASK_NAMES="slow,ask", PARALLEL_WAIT_FOR_ANSWER="1")
+        tasks = [dict(role="backend", task=name, verify=name, files=[name + ".txt"], independent=True)
+                 for name in ("slow", "ask")]
+        self.responses(answer(implementation_roles=["backend"], parallel_plan=dict(contract="확정된 API", tasks=tasks),
+                              flags=dict(implementation_design=False, implementation_plan=False, ui_review=False)))
+        try:
+            run = json.loads(self.call("start", "implementation", "--project", "app", "--role", "backend", "--task", "백엔드 기능").stdout)
+            self.assertEqual(run["state"], "waiting", run)
+            self.assertIn("다운로드 형식", run["reason"])
+            self.assertFalse((self.app / "slow.txt").exists())
+        finally:
+            (marks / "release").touch()
+        self.responses(answer(), answer(evidence=["통합 확인"]))
+        finished = json.loads(self.call("resume", run["id"], "--answer", "CSV").stdout)
+        self.assertEqual(finished["state"], "completed", finished)
+        calls = [json.loads(line)[2]["task"] for line in self.trace.read_text().splitlines()]
+        self.assertEqual((calls.count("slow"), calls.count("ask")), (1, 2))
 
     def test_resume_same_issue_after_orphan_worker_exits(self):
         import time

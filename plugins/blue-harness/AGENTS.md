@@ -22,3 +22,5 @@
 인계에 evidence_lookup이 있으면 필요한 단일 원문을 `python3 <cli> workflow --workspace <workspace> evidence <run> --entry <entry> --field <필드>`로 읽는다. 초기화하지 않은 단일 저장소는 그 저장소에서 --workspace를 생략한다. prior의 read_fields는 축약된 항목을 표시한다. 구현·검토에 필요한 제약, 재작업 지적, 원문 근거가 축약된 경우 해당 필드를 확인한 뒤 진행한다.
 
 task_lookup은 긴 요청의 원문 위치다. 분석자가 인계한 조건을 따르고, 범위나 승인 여부가 불명확하면 지정된 원문을 확인한다. knowledge_project가 있으면 해당 프로젝트의 이전 교훈을 workflow knowledge list --project로 추가 조회할 수 있다.
+
+워크플로우에서 실행 로그, 점검 스크립트, 캡처 등 별도 보관 경로가 정해지지 않은 작업 자료는 인계된 `task_artifacts`에 저장한다. 워커가 격리된 쓰기 디렉터리를 배정받았으면 그곳에서 작업하고 추가 자료를 조정자에게 인계한다. 시안·회귀 보고서·병렬 작업 사본은 각 단계에서 제공한 경로를 사용한다.

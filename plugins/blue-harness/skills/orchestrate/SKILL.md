@@ -5,7 +5,7 @@ description: Blue Harness 세션에서 새 요청, 기존 실행의 후속 지�
 
 현재 사용자 세션이 조정자다. 요청마다 메시지가 이어지는 실행·이슈와 사용자가 원하는 결과를 먼저 확인한다. 일반 질문에는 직접 답한다. 상태·이력 조회는 activity, 기존 실행에 대한 추가 근거나 결정은 그 실행 ID의 현재 대기 사유를 확인해 재개한다. 어떤 실행에 대한 답인지 모호하면 대상만 확인한다. 이미 배정받은 CLI 워커나 실제 Orca Dispatch는 자기 단계의 작업·질문·결과를 상위 조정자에 돌려준다.
 
-새 업무에서 사용자가 흐름을 지정했거나 정책 편집, PR 생성·PR 리뷰, 단일 역할 호출처럼 목적이 분명하면 해당 policy, pr-review, route 또는 deliver 스킬로 바로 연결한다. 분류가 필요한 새 로컬 업무만 deliver의 `workflow start auto`에서 router에 맡긴다. 하나의 결정 답변으로 별도의 신규 구현 실행을 열지 않는다.
+새 업무에서 사용자가 흐름을 지정했거나 정책 편집, PR 생성·PR 리뷰, 단일 역할 호출처럼 목적이 분명하면 해당 policy, pr-review, route 또는 deliver 스킬로 바로 연결한다. 분류가 필요한 새 로컬 업무만 deliver의 `workflow start auto`에서 router에 맡긴다. 하나의 결정 답변으로 별도의 신규 구현 실행을 열지 않는다. 특정 PR의 리뷰를 명시하면 pr-review 스킬의 리뷰 경로로 배정한다. PR 생성은 같은 스킬의 생성 요약 경로를 사용한다. 작업 자료로 첨부한 PR 링크는 해당 작업의 참고 자료로 전달한다.
 
 사용자가 Orca를 지정했거나 현재 Orca Run에서 조정 중이면 설치된 orchestration 스킬과 orca-workflow를 사용한다. 실제 Run·Task·Dispatch 관계로 단계를 연결한다. 구현을 막는 정책 결정은 원래 Run에 기록하고 정책 영향 분석·원본 수정·관련 명세·리뷰, 연결된 기존 이슈의 결정 댓글, 개발 에이전트 재작업·코드 리뷰·QA 순서로 배정한다. 정책·이슈 단계가 실패하면 그 단계에서 이어 간다.
 
@@ -32,3 +32,7 @@ CLI 결과에 approval_request와 request_id가 있으면 세션에서 사용자
 담당 이슈를 맡기면 원본 저장소와 번호로 `workflow issue-context <이슈 URL>`을 먼저 조회한다. 다른 터미널이나 별도 워크트리에서는 같은 초기화 워크스페이스에 `workflow --workspace <원래 위치>`로 연결한다. “기존에 작업하던 이슈가 있습니다”와 단계·작업 위치·마지막 결과를 알려준다. 단일 중단 로컬 실행이면 `workflow continue-issue <URL>`로 같은 ID를 재개한다. 실행 중에는 진행을 관찰하고, 승인 대기는 원래 질문과 request_id를 사용한다. 환경 차단·실패는 사유를 확인한 다음 기존 resume 절차를 따른다. Orca 기록이면 반환된 orca_run의 실제 상태를 조회해 원래 Run에 연결한다. 실행이 여러 개면 역할·작업 위치를 보여주고 선택한 ID를 --run-id로 전달한다. 신규 범위를 별도 실행으로 분리하라는 명시적 지시에만 --separate-run을 쓴다.
 
 이미 진행 중이거나 끝난 실행에 사용자가 구체적인 수정 피드백을 주면 해당 실행과 적용 역할을 식별해 `workflow feedback <ID> --role <역할> --note "<피드백>"`으로 남긴다. UI 승인 단계의 --revise는 자동 기록되므로 다시 등록할 필요가 없다. 제품 정책 결정은 기존 승인 절차를 따른다. 회고 요청에는 `workflow retrospective <ID>`의 HTML을 열어 관찰·원인·근거·예방 검사를 대조한다. 아직 원인이 열린 항목은 해당 워커 결과나 QA 근거에서 확인한 뒤 feedback --feedback-id <관찰 ID>에 --cause, --evidence, --prevention을 함께 전달한다. 프로젝트 차원의 채택·제외는 knowledge accept/dismiss로 기록한다.
+
+로컬 실행 또는 Orca 기록에 연결한 작업의 임시 로그·스크린샷·검증 스크립트를 보관할 때는 해당 Run의 `task_folder/artifacts/`를 사용한다. 하네스가 시안·증거의 전용 경로를 제공하면 그 경로를 유지하고, 산출물의 위치를 작업일지에 남긴다.
+
+워크스페이스의 기존 runtime 폴더 정리 요청은 `workflow organize-runtime`으로 현재 배치를 조회한다. 과거 자료를 실제로 옮길 때는 --offline 미리보기로 참조와 사용 중인 실행을 확인하고, 반환된 이동·보류 항목을 알린다.
