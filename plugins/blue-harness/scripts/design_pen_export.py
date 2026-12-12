@@ -40,6 +40,10 @@ def _desktop():
     raise ValueError(f"지원되는 Pen Desktop MCP를 찾지 못했습니다. {_RETRY}")
 
 
+class PenUsageLimit(ValueError):
+    pass
+
+
 class _DesktopSession:
     def __init__(self, binary):
         self.process = subprocess.Popen([str(binary), "-app", "desktop"], stdin=subprocess.PIPE,
@@ -90,6 +94,9 @@ class _DesktopSession:
                 raise ValueError(f"Pen Desktop 연결이 종료되었습니다. {_RETRY}")
             if result.get("id") == self.serial:
                 if "error" in result:
+                    detail = result["error"]
+                    if isinstance(detail, dict) and "plan usage limit" in str(detail.get("message", "")).lower():
+                        raise PenUsageLimit("Pen 계정의 AI 설계 사용 한도에 도달했습니다. Pen의 플랜과 사용 기간을 확인하세요.")
                     raise ValueError(f"Pen Desktop이 요청을 처리하지 못했습니다. {_RETRY}")
                 return result["result"]
 
@@ -113,6 +120,8 @@ class _DesktopSession:
             try:
                 state = self.tool("get_app_state", dict(include_schema=False, include_canvas_design=False,
                                                         include_scripts_and_shaders=False))
+            except PenUsageLimit:
+                raise
             except ValueError:
                 if time.monotonic() >= end:
                     raise
@@ -126,10 +135,11 @@ class _DesktopSession:
 
 
 @contextmanager
-def opened_document(source):
+def opened_document(source, *, foreground=False):
     app, binary = _desktop()
     try:
-        subprocess.run(["/usr/bin/open", "-g", "-a", str(app), str(source)], check=True,
+        options = [] if foreground else ["-g"]
+        subprocess.run(["/usr/bin/open", *options, "-a", str(app), str(source)], check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
         session = _DesktopSession(binary)
         try:

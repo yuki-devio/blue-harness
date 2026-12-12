@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import sys
 import tempfile
 
 import design_pen_export
@@ -75,7 +76,8 @@ def prepare(directory, manifest):
             json.dump({"version": "2.17", "children": frames}, out, ensure_ascii=False)
         with metadata.open("x", encoding="utf-8") as out:
             json.dump(bindings, out)
-    with design_pen_export.opened_document(canvas):
+    print(f"UI/UX 설계 캔버스 · {canvas.as_uri()}", file=sys.stderr, flush=True)
+    with design_pen_export.opened_document(canvas, foreground=True):
         return canvas
 
 

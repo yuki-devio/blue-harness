@@ -24,8 +24,31 @@ class PenCanvasTest(unittest.TestCase):
         ]
         self.manifest = {"states": self.states}
         (self.folder / "cart.png").write_bytes(solid_png(144, 100, bytes((20, 40, 60))))
-        with patch.object(design_pen_export, "opened_document", return_value=nullcontext()):
+        with patch.object(design_pen_export, "opened_document", return_value=nullcontext()) as opened:
             self.canvas = ui_pen_canvas.prepare(self.folder, self.manifest)
+            opened.assert_called_once_with(self.canvas, foreground=True)
+
+    def test_desktop_opens_design_in_foreground_and_exports_in_background(self):
+        app = "/test/Pen.app"
+        with patch.object(design_pen_export, "_desktop", return_value=(app, "mcp")), \
+             patch.object(design_pen_export.subprocess, "run") as launch, \
+             patch.object(design_pen_export, "_DesktopSession") as bridge:
+            for options, flags in [({"foreground": True}, []), ({}, ["-g"])]:
+                with design_pen_export.opened_document(self.canvas, **options):
+                    bridge.return_value.connect.assert_called_with(self.canvas)
+                self.assertEqual(launch.call_args[0][0], ["/usr/bin/open", *flags, "-a", app, str(self.canvas)])
+
+    def test_plan_limit_is_reported_without_retrying(self):
+        from queue import Queue
+        from unittest.mock import Mock
+        session = object.__new__(design_pen_export._DesktopSession)
+        session.process = Mock()
+        session.serial = 0
+        session.responses = Queue()
+        session.responses.put({"id": 1, "error": {"message": "The plan usage limit has been reached."}})
+        with self.assertRaisesRegex(design_pen_export.PenUsageLimit, "사용 한도"):
+            session.require_active(self.canvas, wait=6)
+        self.assertEqual(session.serial, 1)
 
     def test_retry_preserves_edits_and_rejects_changed_baseline(self):
         doc = json.loads(self.canvas.read_bytes())
