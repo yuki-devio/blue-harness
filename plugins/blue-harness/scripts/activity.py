@@ -18,6 +18,7 @@ import workers
 COORDINATOR = "@coordinator "
 
 AGENTS = {
+    "frontend": "웹 프론트엔드", "backend": "백엔드", "app": "앱",
     "harness-auditor": "하네스 정기점검",
     "ui-ux": "UI/UX 설계", "ui-ux-reviewer": "UI/UX 검증",
     "router": "업무 분류", "specification": "기획·명세", "policy": "정책 원본 편집",
@@ -39,15 +40,16 @@ WORKFLOWS = {
     "ui-review": "화면 시안 검토",
     "auto": "업무 자동 분류", "issue-create": "GitHub 이슈 등록", "feature-request": "신규 기능 기획",
     "policy-change": "정책 변경", "technical-change": "기술 설계 변경", "implementation": "구현",
-    "investigation": "원인 조사", "bug-fix": "버그 수정", "decision-resolution": "사용자 결정 반영", "recovery": "중단 작업 복구",
+    "regression-test": "회귀 비교", "investigation": "원인 조사", "bug-fix": "버그 수정", "decision-resolution": "사용자 결정 반영", "recovery": "중단 작업 복구",
 }
 STEPS = {
+    "implement-backend": "백엔드 구현", "implement-frontend": "웹 프론트엔드 구현", "implement-app": "앱 구현",
     "triage": "담당 작업 범위 분류", "audit": "지침·컨텍스트 점검",
     "ui-design-review": "시안 독립 검증", "ui-preview": "실제 화면·시안 비교", "ui-approval": "화면 시안 승인", "ui-sync-choice": "팀 시안 반영 선택", "ui-sync": "팀 시안 원본 갱신",
     "implementation-design": "API·로직 설계", "implementation-plan": "구현 계획 작성",
     "policy-handoff": "정책 반영 후 구현 복귀", "impact": "영향 분석", "route": "요청 분류", "policy": "정책 원본 편집", "design": "기술 설계",
     "acceptance": "인수 조건 갱신", "plan": "작업 계획", "review": "변경분 리뷰",
-    "issue-draft": "이슈 초안 작성", "issue-publish": "GitHub 이슈 게시", "reproduce": "버그 재현",
+    "issue-draft": "이슈 초안 작성", "issue-publish": "GitHub 이슈 게시", "reproduce": "버그 재현", "regression-baseline": "변경 전 기준 검사",
     "decision": "사용자 결정", "options": "선택지 정리", "implement": "구현", "inspect": "복구 점검",
     "diagnose": "원인 조사", "preflight": "구현 전 점검", "qa": "품질 검증", "requirements": "요구사항 작성", "resume-plan": "재개 계획",
 }
@@ -362,6 +364,9 @@ def journal(db, root, run_id, observed, stream=None, compact=False):
             write("이 워크스페이스에 기록된 Blue Harness 실행이 없습니다.")
             return
     run, events = journal_snapshot(db, root, run_id, observed)
+    if run and not observed:
+        import reports
+        reports.unpack(db, run)
     write_journal(run_id, run, events, stream, compact)
 
 
@@ -477,6 +482,8 @@ def write_journal(run_id, run, events, stream, compact):
         write("\n## 단계 결과")
         for item in run["history"]:
             write(f"\n### {STEPS.get(item['step'], item['step'])} · {item['status']}")
+            if item.get("document"):
+                write(f"\n[단계 보고서 열기](../reports/{item['document']}.html)")
             if item.get("summary"):
                 write("\n" + item["summary"])
             for evidence in item.get("evidence", []):

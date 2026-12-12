@@ -1,0 +1,20 @@
+{
+  "name": "regression-test",
+  "description": "이전 버전과 현재 버전에서 같은 입력으로 실행한 결과를 대조해 기록한다.",
+  "steps": [
+    {
+      "id": "regression-baseline",
+      "agent": "bug-analysis",
+      "skill": "qa-testing",
+      "readonly": true,
+      "observation": "baseline",
+      "task": "변경 전 버전에서 대조할 입력과 기대값을 정하고 실제 실행 결과를 수집한다."
+    },
+    {
+      "id": "qa",
+      "agent": "qa",
+      "skill": "qa-testing",
+      "task": "현재 버전의 같은 검사에서 기준 사례를 모두 대조한다. 환경이나 과거 근거가 없으면 blocked로 반환한다."
+    }
+  ]
+}

@@ -70,6 +70,8 @@ def resolve(project, role, skill=None, workflow=None, step=None):
         if "common" in config:
             sections.append((prefix + "common", config["common"]))
         for scope, key in zip(SCOPES, (workflow, role, skill, f"{workflow}/{step}")):
+            if scope == "roles" and role in ("backend", "frontend", "app") and "developer" in config.get(scope, {}):
+                sections.append((prefix + "roles.developer", config[scope]["developer"]))
             if key in config.get(scope, {}):
                 sections.append((f"{prefix}{scope}.{key}", config[scope][key]))
     result = {}

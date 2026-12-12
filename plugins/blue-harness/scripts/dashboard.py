@@ -18,6 +18,7 @@ import activity
 import health
 import workspace
 import harness_history
+import reports
 import monitor
 import profile_korean
 import workers
@@ -61,7 +62,7 @@ def tree_html(item):
 
 
 NAV = (("/active", "오케스트레이션", "tasks"), ("/history", "작업 이력", "history"),
-       ("/agents", "에이전트 로그", "agents"), ("/ui-reviews", "화면 시안", "tasks"), ("/style-guides", "스타일 가이드", "tasks"), ("/knowledge", "로컬 안티패턴", "history"), ("/mcp", "MCP 연결", "mcp"), ("/sources", "데이터 원본", "database"),
+       ("/agents", "에이전트 로그", "agents"), ("/reports", "작업 보고서", "tasks"), ("/ui-reviews", "화면 시안", "tasks"), ("/style-guides", "스타일 가이드", "tasks"), ("/knowledge", "로컬 안티패턴", "history"), ("/mcp", "MCP 연결", "mcp"), ("/sources", "데이터 원본", "database"),
        ("/health", "하네스 정기점검", "check"), ("/catalog", "하네스 구성요소", "nodes"))
 ICONS = {
     "nodes": '<rect x="2" y="8" width="5" height="5" rx="1"/><rect x="13" y="2" width="5" height="5" rx="1"/><rect x="13" y="13" width="5" height="5" rx="1"/><path d="M7 10.5h3V4.5h3m-3 6v5h3"/>',
@@ -614,7 +615,7 @@ def outcome_note(w):
 
 
 def stage_timeline(run, by_id):
-    """Local workflow stages are dispatched serially. Native children and Orca have separate lifecycles."""
+    """Show dispatch timestamps and the dependencies confirmed for this run."""
     attempts = sorted((w for w in by_id.values() if w.get("run_id") == run["id"]),
                       key=lambda w: w["start_position"])
     if not attempts:
@@ -645,7 +646,17 @@ def stage_timeline(run, by_id):
                      f'<strong>{esc(label)}</strong> {tag(state)}'
                      + (f'<p>{esc(handoff)}</p>' if handoff else '')
                      + f'<small>{esc(timing)}</small>' + outcome_note(worker) + '</div></li>')
-    return '<ol class="stage-timeline">' + "".join(items) + '</ol>'
+    scope = " · ".join(activity.AGENTS.get(r, r) for r in run.get("implementation_roles", []))
+    prefix = "<p>담당 범위 · " + esc(scope) + "</p>" if scope else ""
+    batch = run.get("parallel")
+    if batch:
+        lanes = []
+        for role in batch["tasks"]:
+            worker = by_id.get(batch["jobs"].get(role), {})
+            gate = "화면 승인 후" if role != "backend" and run["flags"].get("ui_review") else "계약 확정 후"
+            lanes.append(esc(gate + " → " + activity.AGENTS[role]) + " " + tag(worker.get("state", "waiting")))
+        prefix += "<p>" + "<br>".join(lanes) + "<br>전체 합류 → 변경분 리뷰 → 품질 검증</p>"
+    return prefix + '<ol class="stage-timeline">' + "".join(items) + '</ol>'
 
 
 def observed_sessions(db, rows):
@@ -714,7 +725,11 @@ def overview(root, db, history, rows, query):
                         continue
                     if step.get("when") and not flags.get(step["when"]) or flags.get(step.get("unless")):
                         continue
-                    if step.get("agent"):
+                    batch = run.get("parallel")
+                    if step["id"] == "implement" and batch and not batch.get("joined"):
+                        upcoming.extend(dict(step, agent=r, id="implement-"+r) for r in batch["tasks"]
+                                        if r not in batch["jobs"])
+                    elif step.get("agent"):
                         upcoming.append(step)
                 if stage.get("resource"):
                     reason = "공용 QA 환경 · " + stage["resource"]
@@ -870,7 +885,7 @@ def review_archive(root, db, query):
     return page(root, "화면 시안", body, "/ui-reviews")
 
 
-def detail(root, run_id, run, events):
+def detail(root, run_id, run, events, documents=()):
     latest = None
     for event in reversed(events):
         value = event.partition(" | ")[2]
@@ -884,6 +899,10 @@ def detail(root, run_id, run, events):
             f'<p class="meta">{esc(info["source"])} · {esc(run_id)} · {esc(info["time"])}</p></div>{tag(info["state"])}</div>'
             f'<div class="actions"><a class="button" href="{esc(href("/run", run_id))}">새로고침</a>'
             f'<a class="button primary" href="{esc(href("/journal", run_id))}">Markdown 다운로드</a></div>')
+    if documents:
+        body += '<section class="panel"><h2>작업 보고서</h2>' + table(
+            ["단계", "결과", "문서"], [[esc(activity.STEPS.get(step, step)), esc(state),
+            anchor("/report", doc, "HTML 열기")] for doc, step, state in documents], "") + '</section>'
     if run and run.get("ui_preview"):
         params = urlencode(dict(id=run_id, version=run["ui_preview"]["version"]))
         body += f'<a class="button" href="/ui-board?{esc(params)}">화면 비교서 열기</a>'
@@ -1142,6 +1161,23 @@ def handler(root):
                 with ExitStack() as stack:
                     db = (stack.enter_context(closing(sqlite3.connect(dbpath.as_uri() + "?mode=ro", uri=True)))
                           if dbpath.is_file() else None)
+                    if url.path == "/report":
+                        if not db or not db.execute("SELECT 1 FROM sqlite_master WHERE name='reports'").fetchone() or not db.execute(
+                                "SELECT 1 FROM reports WHERE id=?", (key,)).fetchone():
+                            return self.send_error(404)
+                        return self.send(reports.load(runtime / "reports", key)[0], "text/html", board=True)
+                    if url.path == "/reports":
+                        rows = []
+                        if db and db.execute("SELECT 1 FROM sqlite_master WHERE name='reports'").fetchone():
+                            entries = db.execute("""SELECT d.id,d.run,d.step,d.status,i.repository,i.number FROM reports d
+                                LEFT JOIN run_issues i ON d.run=i.run ORDER BY d.rowid DESC LIMIT 51 OFFSET ?""",
+                                ((number-1)*50,))
+                            for doc, run_id, step, state, repo, issue in entries:
+                                rows.append([esc(f"{repo}#{issue}" if issue else "—"), anchor("/run", run_id, run_id),
+                                    esc(activity.STEPS.get(step, step)), esc(state), anchor("/report", doc, "HTML 열기")])
+                        body = heading("작업 보고서") + table(["담당 이슈","실행","단계","결과","문서"], rows[:50],
+                            "저장된 작업 보고서가 없습니다.") + pager("/reports", {}, number, len(rows)>50)
+                        return self.send(page(root, "작업 보고서", body, "/reports"), "text/html")
                     if url.path == "/health":
                         return self.send(health_view(root, db), "text/html")
                     if url.path == "/ui-reviews":
@@ -1194,7 +1230,10 @@ def handler(root):
                         buffer = io.StringIO()
                         activity.write_journal(key, run, events, buffer, compact=True)
                         return self.send(buffer.getvalue(), "text/markdown", activity.document_path(runtime, key).name)
-                    return self.send(detail(root, key, run, events), "text/html")
+                    docs = []
+                    if db.execute("SELECT 1 FROM sqlite_master WHERE name='reports'").fetchone():
+                        docs = db.execute("SELECT id,step,status FROM reports WHERE run=? ORDER BY rowid", (key,)).fetchall()
+                    return self.send(detail(root, key, run, events, docs), "text/html")
             except KeyError:
                 self.send_error(404)
             except ValueError:

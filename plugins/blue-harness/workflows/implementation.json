@@ -6,12 +6,22 @@
       "id": "preflight",
       "agent": "preflight",
       "skill": "impact-analysis",
-      "task": "승인된 계약, 실제 코드와 작업 계획을 대조한다. API·데이터 계약, 상태 전이·동시성·롤백 등 설계가 필요하면 implementation_design, 구현 단위·순서·검증 계획이 필요하면 implementation_plan을 true로 반환한다. 소스와 판단 근거를 summary에 남긴다. 정책 선택은 decision, 필수 외부 근거 부재는 blocked다. 화면·사용자 동작·상태·이동의 추가 또는 수정이 필요하면 ui_review=true로 판정하고 영향받는 화면과 근거를 적는다.",
+      "task": "승인된 계약, 실제 코드와 작업 계획을 대조한다. API·데이터 계약, 상태 전이·동시성·롤백 등 설계가 필요하면 implementation_design, 구현 단위·순서·검증 계획이 필요하면 implementation_plan을 true로 반환한다. 소스와 판단 근거를 summary에 남긴다. 정책 선택은 decision, 필수 외부 근거 부재는 blocked다. 화면·사용자 동작·상태·이동의 추가 또는 수정이 필요하면 ui_review=true로 판정하고 영향받는 화면과 근거를 적는다. 이번 사용자의 담당 범위와 실제 변경 대상만 implementation_roles(backend, frontend, app 배열)에 담고 scope_evidence에 요청·이슈 라벨·담당자·팀 규칙 중 이를 확정하는 근거를 적는다. 개인 역할, 라벨의 정의, 이번 지시를 대조한다. fullstack은 실제 영향 영역만 선택한다. 여러 라벨에서 개인 범위를 확정할 수 없거나 소유권이 충돌하면 decision으로 질문한다. 백엔드가 타인 소유이면 기존 API 계약만 읽는다. 필요한 계약이 없으면 blocked, 클라이언트 내부 계획만 필요하면 implementation_plan=true. 화면에 영향이 있는 웹·앱 구현은 ui_review=true. 기존 확정 계약을 재사용해 설계를 생략할 때도 다음 기준을 적용한다. 계약이 확정됐고 배정한 역할들이 독립적인 경우 parallel_plan에 contract(확정한 요청·응답·오류 계약과 원본), tasks 배열을 적는다. 역할마다 role, task, verify, files(작업 프로젝트 기준으로 편집할 정확한 파일 경로), independent=true를 넣는다. 필요한 역할만 포함한다. 공유 파일·선행 변경·미확정 정책이 있으면 생략한다. 승인 전 백엔드 작업은 화면 결정과 독립적이어야 한다. 기존 동작에 영향이 있어 전후 검사가 필요하면 regression_check=true로 보고한다. 이슈에 역할 라벨이 여러 개면 이번 사용자 요청에서 개인 담당 범위를 명시한 문장을 scope_quote에 그대로 인용한다.",
       "assess": [
         "implementation_design",
         "implementation_plan",
         "ui_review"
-      ]
+      ],
+      "role_scope": true
+    },
+    {
+      "id": "regression-baseline",
+      "agent": "bug-analysis",
+      "skill": "qa-testing",
+      "readonly": true,
+      "observation": "baseline",
+      "task": "변경 전 버전에서 대조할 입력과 기대값을 정하고 실제 실행 결과를 수집한다.",
+      "when": "regression_check"
     },
     {
       "id": "implementation-design",
@@ -19,7 +29,8 @@
       "skill": "impact-analysis",
       "when": "implementation_design",
       "readonly": true,
-      "task": "API 입력·응답·호환성, 핵심 로직·상태 전이, 실패 시 복구, 검증 사례를 실제 호출 경로에 맞춰 설계해 구현 계획에 넘긴다. 승인된 설계 문서와 불일치하거나 팀 정책을 정해야 하면 decision으로 보고한다."
+      "task": "API 입력·응답·호환성, 핵심 로직·상태 전이, 실패 시 복구, 검증 사례를 실제 호출 경로에 맞춰 설계해 구현 계획에 넘긴다. 승인된 설계 문서와 불일치하거나 팀 정책을 정해야 하면 decision으로 보고한다. 계약이 확정됐고 배정한 역할들이 독립적인 경우 parallel_plan에 contract(확정한 요청·응답·오류 계약과 원본), tasks 배열을 적는다. 역할마다 role, task, verify, files(작업 프로젝트 기준으로 편집할 정확한 파일 경로), independent=true를 넣는다. 필요한 역할만 포함한다. 공유 파일·선행 변경·미확정 정책이 있으면 생략한다. 승인 전 백엔드 작업은 화면 결정과 독립적이어야 한다.",
+      "parallel_contract": true
     },
     {
       "include": "ui-review"

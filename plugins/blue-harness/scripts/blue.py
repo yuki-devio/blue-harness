@@ -3,11 +3,13 @@ import argparse
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
 from uuid import uuid4
 
+import regression
 import activity
 import health
 from contextlib import closing
@@ -108,7 +110,7 @@ def run_role(runtime, role, task, root, context="", skill=None, observer=None):
     prompt = (f"{common_rules}\n\n## 위임된 역할 — {role}\n{instructions}\n"
               "이 단계를 직접 수행하고 결과를 반환한다. 추가 실행기를 시작하지 않는다.\n"
               f"{context}\n## 작업 및 인수 조건\n{task}\n")
-    writable = role in ("implementer", "developer", "specification", "architect", "policy", "qa")
+    writable = role in ("backend", "frontend", "app", "implementer", "developer", "specification", "architect", "policy", "qa")
     if skill:
         prompt += "\n" + (PLUGIN / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
     project_rules = rules.resolve(root, role, skill)
@@ -126,24 +128,46 @@ def run_role(runtime, role, task, root, context="", skill=None, observer=None):
     return 0
 
 
-def run_cli(runtime, root, prompt, writable, capture=False, observer=None):
+def run_cli(runtime, root, prompt, writable, capture=False, observer=None, cancel_file=None):
+    compare = capture and observer and observer.get("compare_outputs")
     if runtime == "codex":
         sandbox = "workspace-write" if writable else "read-only"
         args = ["codex", "exec", "--sandbox", sandbox]
         if subprocess.run(["git", "rev-parse", "--git-dir"], cwd=root,
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
             args.append("--skip-git-repo-check")
+        if compare:
+            args.append("--json")
         args.append("-")
     else:
         args = ["claude", "-p", "--output-format", "text"]
+        if compare:
+            args = ["claude", "-p", "--verbose", "--output-format", "stream-json"]
         if not writable:
             args += ["--permission-mode", "plan"]
     env = {**os.environ, "BLUE_HARNESS_CHILD": "1"}
     if observer:
         env["BLUE_HARNESS_OBSERVER"] = json.dumps(observer)
-    result = subprocess.run(args, cwd=root, input=prompt.encode("utf-8"),
-                            env=env,
-                            stdout=subprocess.PIPE if capture else None)
+    if cancel_file is None:
+        result = subprocess.run(args, cwd=root, input=prompt.encode("utf-8"), env=env,
+                                stdout=subprocess.PIPE if capture else None)
+    else:
+        with subprocess.Popen(args, cwd=root, env=env, start_new_session=True, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE) as child:
+            data = prompt.encode("utf-8")
+            while True:
+                if cancel_file.exists():
+                    os.killpg(child.pid, signal.SIGKILL)
+                    child.communicate()
+                    raise ValueError("배정이 취소되어 병렬 워커를 종료했습니다.")
+                try:
+                    output, _ = child.communicate(data, timeout=0.5)
+                    break
+                except subprocess.TimeoutExpired:
+                    data = None
+            result = subprocess.CompletedProcess(args, child.returncode, output)
+    if compare and result.returncode == 0:
+        result.stdout, result.observations = regression.decode(runtime, result.stdout)
     if capture:
         return result
     return result.returncode if result.returncode >= 0 else 128 - result.returncode
@@ -282,7 +306,8 @@ def main():
         runtime = args.runtime or primary
         os.chdir(root)
         os.execvp(runtime, [runtime])
-    runtime = args.runtime or agents.get(args.role) or args.host or primary
+    inherited = (agents.get("developer") or agents.get("implementer")) if args.role in workflow.work_scope.ROLES else None
+    runtime = args.runtime or agents.get(args.role) or inherited or args.host or primary
     if args.action == "resolve":
         print(runtime)
         return 0

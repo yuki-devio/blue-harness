@@ -19,6 +19,19 @@ name = Path(sys.argv[0]).name
 log = Path(os.environ["TRACE"])
 with log.open("a") as f:
     f.write(json.dumps([name, str(Path.cwd()), context]) + "\\n")
+if "files" in context and "source_directory" in context and os.environ.get("PARALLEL_MARKERS"):
+    import time
+    role = json.loads(os.environ["BLUE_HARNESS_OBSERVER"])["worker"]["role"]
+    marks = Path(os.environ["PARALLEL_MARKERS"])
+    (marks / role).touch()
+    deadline = time.monotonic() + 12
+    while not all((marks / r).exists() for r in ["backend", "frontend", "app"]):
+        assert time.monotonic() < deadline
+        time.sleep(.05)
+    for filename in context["files"]:
+        (Path.cwd() / filename).write_text(role)
+    print(json.dumps({"status":"ok", "summary":role}))
+    sys.exit()
 queue = Path(os.environ["RESPONSES"])
 items = json.loads(queue.read_text())
 item = items.pop(0)
@@ -43,7 +56,30 @@ if "sync_file" in item:
     (Path(context["working_directory"]) / item.pop("sync_file")).write_text("승인 상태 반영")
 if "edit" in item:
     Path(context["policy"]["source"]).write_text(item.pop("edit"))
-print(json.dumps(item))
+if "repair" in item:
+    Path("version.txt").write_text(item.pop("repair"))
+if json.loads(os.environ["BLUE_HARNESS_OBSERVER"]).get("compare_outputs"):
+    import subprocess
+    if item.pop("inspect", False):
+        cmd = "python3 check.py"
+        probe = subprocess.run(["python3", "check.py"], capture_output=True, text=True)
+        actual = probe.stdout.strip()
+        item["comparisons"] = [dict(case="empty", input="fixture-empty", environment="local", expected="400",
+            actual=item.pop("claim", actual), command=cmd)]
+        if name == "codex":
+            print(json.dumps(dict(type="item.completed", item=dict(type="command_execution",command=cmd,
+                aggregated_output=probe.stdout,exit_code=probe.returncode))))
+        else:
+            print(json.dumps(dict(type="assistant",message=dict(content=[dict(type="tool_use",id="probe",
+                name="Bash",input=dict(command=cmd))]))))
+            print(json.dumps(dict(type="user",message=dict(content=[dict(type="tool_result",tool_use_id="probe",
+                content=probe.stdout,is_error=bool(probe.returncode))]))))
+    if name == "codex":
+        print(json.dumps(dict(type="item.completed",item=dict(type="agent_message",text=json.dumps(item)))))
+    else:
+        print(json.dumps(dict(type="result",result=json.dumps(item))))
+else:
+    print(json.dumps(item))
 '''
 
 
@@ -70,11 +106,14 @@ class WorkflowTest(unittest.TestCase):
             stub = base / name
             stub.write_text(STUB)
             stub.chmod(0o755)
+        gh = base / "gh"
+        gh.write_text('#!/bin/sh\necho "$GH_ISSUE_FIXTURE"\n')
+        gh.chmod(0o755)
         notify = base / "osascript"
         notify.write_text('#!/bin/sh\necho "$4" >> "$NOTICES"\n')
         notify.chmod(0o755)
         self.env = {**os.environ, "PATH": str(base) + os.pathsep + os.environ["PATH"],
-                    "TRACE": str(self.trace), "RESPONSES": str(self.queue), "NOTICES": str(self.notices)}
+                    "GH_ISSUE_FIXTURE": '{"labels":[],"assignees":[]}', "TRACE": str(self.trace), "RESPONSES": str(self.queue), "NOTICES": str(self.notices)}
         self.env.pop("BLUE_HARNESS_CHILD", None)
         subprocess.run([sys.executable, str(CLI), "init", "--scan-only", str(self.root)], cwd=self.app,
                        env=self.env, check=True, stdout=subprocess.DEVNULL)
@@ -229,7 +268,7 @@ class WorkflowTest(unittest.TestCase):
     def test_orca_brief_and_all_workflow_definitions(self):
         names = json.loads(self.call("list").stdout)
         self.assertEqual(set(names), {"health-check", "issue-triage", "feature-request", "policy-change", "technical-change", "implementation",
-                                      "bug-fix", "decision-resolution", "issue-create", "recovery", "investigation", "ui-review"})
+                                      "regression-test", "bug-fix", "decision-resolution", "issue-create", "recovery", "investigation", "ui-review"})
         for name in names:
             self.assertTrue(json.loads(self.call("show", name).stdout))
         brief = json.loads(self.call("brief", "policy-change", "--step", "policy", "--topic", "환불").stdout)
@@ -674,11 +713,125 @@ print(json.dumps(dict(obj,id=identifier,created_at='2026-12-08T10:00:00Z')))
         self.assertIn("사람 승인 요청", self.call("journal", key).stdout)
         self.assertNotEqual(self.call("resume", key, "--answer", "대표", check=False).returncode, 0)
 
+    def test_bug_comparison_requires_current_tool_observations_and_archives_html(self):
+        from urllib.request import urlopen
+        (self.app / "check.py").write_text('from pathlib import Path\nprint(Path("version.txt").read_text())')
+        (self.app / "version.txt").write_text("500")
+        self.responses(answer(evidence=["해결됨"]))
+        started = json.loads(self.call("start", "bug-fix", "--task", "빈 입력 버그", "--project", "app").stdout)
+        self.assertEqual(started["state"], "waiting")
+        key = started["id"]
+        self.responses(answer(inspect=True), answer(), answer(repair="400"), answer(), answer(inspect=True, claim="200"))
+        wait = json.loads(self.call("resume", key, "--answer", "검사 실행").stdout)
+        self.assertEqual(wait["state"], "waiting")
+        self.assertIn("출력", wait["reason"])
+        self.responses(answer(inspect=True))
+        self.assertEqual(json.loads(self.call("resume", key, "--answer", "실제 출력 대조").stdout)["state"], "completed")
+        with sqlite3.connect(self.root / ".blue-harness/runtime/workflows.sqlite3") as db:
+            data = json.loads(db.execute("SELECT data FROM runs WHERE id=?", (key,)).fetchone()[0])
+        qa = data["history"][-1]
+        self.assertNotIn("comparison", qa)
+        self.assertNotIn("evidence", qa)
+        doc = self.root / ".blue-harness/runtime/reports" / (qa["document"] + ".html")
+        before_after = json.loads(self.call("evidence", key, "--entry", str(len(data["history"])), "--field", "comparison").stdout)
+        self.assertEqual(before_after["before"]["empty"]["actual"], "500")
+        self.assertEqual(before_after["after"]["empty"]["actual"], "400")
+        self.assertNotEqual(before_after["before"]["empty"]["sha256"], before_after["after"]["empty"]["sha256"])
+        server = subprocess.Popen([sys.executable, str(CLI), "dashboard", "--workspace", str(self.root), "--port", "0"],
+                                  stdout=subprocess.PIPE, text=True)
+        try:
+            url = server.stdout.readline().split(" · ")[1]
+            for path, expected in [("reports", qa["document"]), ("run?id="+key, qa["document"]),
+                                   ("report?id="+qa["document"], "500</td><td>400")]:
+                with urlopen(url+path) as response:
+                    self.assertIn(expected, response.read().decode())
+        finally:
+            server.terminate()
+            server.wait()
+            server.stdout.close()
+        self.assertTrue(doc.is_file())
+
+    def test_archive_old_reports_is_idempotent_and_keeps_existing_evidence(self):
+        self.call("notify", "off")
+        key = "previous"
+        old = dict(id=key, task="이전 작업", steps=[], flags={}, state="completed", workflow="implementation",
+                   history=[dict(step="qa",worker="oldworker",status="ok",summary="검증",evidence=["old-output"])])
+        dbpath = self.root / ".blue-harness/runtime/workflows.sqlite3"
+        with sqlite3.connect(dbpath) as db:
+            db.execute("INSERT INTO runs VALUES (?,?)",(key, json.dumps(old)))
+        for count in (1,0):
+            self.assertEqual(json.loads(self.call("archive-reports").stdout)["converted_runs"],count)
+        with sqlite3.connect(dbpath) as db:
+            doc, = db.execute("SELECT id FROM reports WHERE run=?", (key,)).fetchone()
+            self.assertNotIn("old-output", db.execute("SELECT data FROM runs WHERE id=?", (key,)).fetchone()[0])
+        self.assertEqual(json.loads(self.call("evidence",key,"--entry","1","--field","evidence").stdout), ["old-output"])
+        (dbpath.parent / "reports" / (doc+".html")).write_text("modified")
+        self.assertNotEqual(self.call("evidence",key,"--entry","1",check=False).returncode,0)
+
+    def test_orca_comparison_uses_dispatch_traces_and_requires_matching_input(self):
+        trace = self.root.parent/"dispatch.jsonl"
+        def record(step, actual, fixture):
+            command = "python3 check.py"
+            result = answer(comparisons=[dict(case="empty",input=fixture,environment="linux",expected="400",
+                                              actual=actual,command=command)])
+            events = [dict(type="item.completed",item=dict(type="command_execution",command=command,
+                          aggregated_output=actual,exit_code=0)),dict(type="item.completed",item=dict(
+                          type="agent_message",text=json.dumps(result)))]
+            trace.write_text("\n".join(json.dumps(e) for e in events))
+            return self.call("announce","bug-fix","--step",step,"--event","completed","--run-id","R1",
+                             "--dispatch",step+"-worker","--runtime","codex","--trace-file",str(trace),check=False)
+        self.call("orca-run","R1","--event","started","--task","테스트")
+        self.assertEqual(record("reproduce","500","input1").returncode,0)
+        self.assertNotEqual(self.call("orca-run","R1","--event","completed","--task","테스트",check=False).returncode,0)
+        self.assertNotEqual(record("qa","400","different-input").returncode,0)
+        self.assertEqual(record("qa","400","input1").returncode,0)
+        self.call("orca-run","R1","--event","completed","--task","테스트")
+
+    def test_label_limits_role_and_skips_server_design(self):
+        self.env["GH_ISSUE_FIXTURE"] = json.dumps({"labels":[{"name":"FE"}]})
+        self.responses(answer(flags=dict(implementation_design=True,implementation_plan=False,ui_review=False),
+                              implementation_roles=["frontend","backend"]), answer(plan=[dict(task="web",verify="check")]),
+                       answer(), answer(), answer(evidence=["web test"]))
+        res = json.loads(self.call("start","implementation","--project","app","--task","담당 작업",
+                                   "--issue-url","https://github.com/demo/app/issues/10").stdout)
+        self.assertEqual(res["implementation_roles"], ["frontend"])
+        state = json.loads(self.call("status", res["id"]).stdout)
+        self.assertNotIn("implementation-design", [h["step"] for h in state["history"]])
+        self.assertIn("웹 프론트엔드", self.call("watch", res["id"]).stdout)
+
+    def test_concurrent_roles_across_ui_approval_and_join(self):
+        import time
+        marks = self.root.parent / "markers"
+        marks.mkdir()
+        self.env["PARALLEL_MARKERS"] = str(marks)
+        roles = ["backend","frontend","app"]
+        self.env["GH_ISSUE_FIXTURE"] = json.dumps({"labels":[{"name":"fe"}]})
+        (self.app/"view.html").write_text("<html><p>form</p></html>")
+        spec = dict(source_files=["view.html"], capture_evidence="실제 폼의 정적 HTML",design_targets=[],
+                    states=[dict(id="form",title="Form",description="change",trigger="open",kind="existing",
+                       viewport=[390,844],before="before.html",after="after.html",regions=[[10,20,30,10]],transitions=[])])
+        tasks = [dict(role=r, task=r, verify="verify", files=[r+".txt"], independent=True) for r in roles]
+        self.responses(answer(implementation_roles=roles,flags=dict(implementation_plan=True,implementation_design=True,ui_review=True)),
+                       answer(parallel_plan=dict(contract="GET /v1 -> id",tasks=tasks)),
+                       answer(preview=spec), answer(check_ui=True))
+        res = json.loads(self.call("start","implementation","--project","app","--role","all","--task","풀스택",
+                                   "--issue-url","https://github.com/demo/app/issues/10").stdout)
+        self.assertEqual(res["current"]["step"],"ui-approval",res)
+        deadline = time.monotonic()+5
+        while not (marks/"backend").exists() and time.monotonic()<deadline:
+            time.sleep(.05)
+        self.assertEqual([p.name for p in marks.iterdir()],["backend"])
+        self.assertFalse((self.app/"backend.txt").exists())
+        self.responses(answer(plan=[dict(task="join",verify="run")]),answer(),answer(evidence=["통합 테스트"]))
+        done = json.loads(self.call("resume",res["id"],"--approve","--request-id",res["request_id"],"--answer","승인").stdout)
+        self.assertEqual(done["state"],"completed",done)
+        for role in roles:
+            self.assertEqual((self.app/(role+".txt")).read_text(), role)
+
     def test_feature_technical_bug_and_recovery(self):
         for name, responses in (
             ("feature-request", [answer(flags={"design": False, "plan": True}), *[answer() for _ in range(4)]]),
             ("technical-change", [answer() for _ in range(4)]),
-            ("bug-fix", [answer(), answer("already_implemented"), answer(), answer(evidence=["실행 결과 일치"])]),
             ("recovery", [answer(), answer()]),
         ):
             with self.subTest(name=name):

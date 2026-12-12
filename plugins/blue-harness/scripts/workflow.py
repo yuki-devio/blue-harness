@@ -23,6 +23,10 @@ import pull_requests
 import rules
 import workspace
 import workers
+import reports
+import regression
+import parallel_work
+import work_scope
 import style_guide
 import ui_review
 
@@ -50,6 +54,7 @@ def arguments(commands):
     parser.add_argument("--workspace", help="현재 worktree 바깥에서 초기화한 워크스페이스 경로")
     actions = parser.add_subparsers(dest="operation", required=True)
     actions.add_parser("list")
+    actions.add_parser("archive-reports", help="종료된 과거 실행의 검토·검증 보고서를 로컬 HTML로 보관")
     audit = actions.add_parser("health", help="정기점검 또는 기존 지침 유지 결정 기록")
     audit.add_argument("mode", choices=("check", "list", "keep"), nargs="?", default="check")
     audit.add_argument("id", nargs="?", help="그대로 둘 제안 ID")
@@ -76,6 +81,8 @@ def arguments(commands):
     brief = actions.add_parser("brief", help="다른 조정자가 사용할 단계 지침 출력")
     brief.add_argument("name", choices=["auto", *NAMES])
     brief.add_argument("--step", required=True)
+    brief.add_argument("--role", choices=work_scope.ROLES, help="이번 구현 Dispatch의 역할")
+    brief.add_argument("--issue-url")
     brief.add_argument("--topic")
     brief.add_argument("--host", choices=["claude", "codex"])
     brief.add_argument("--project", help="워크스페이스 상대 경로")
@@ -106,6 +113,8 @@ def arguments(commands):
     announce.add_argument("--event", required=True, choices=["started", "progress", "waiting", "approval_required", "auto_rework", "completed", "failed"])
     announce.add_argument("--worker-directory", help="확인된 Orca 워커의 실제 작업 폴더")
     announce.add_argument("--message", help="워커가 보고한 현재 작업 또는 결과 요약")
+    announce.add_argument("--role", choices=work_scope.ROLES, help="구현 Dispatch의 담당 역할")
+    announce.add_argument("--trace-file", type=Path, help="이번 검증 Dispatch의 실제 Codex JSONL 또는 Claude stream-json 기록")
     announce.add_argument("--parent-dispatch", help="이 배정을 유발한 실제 상위 Dispatch ID")
     announce.add_argument("--policy-decision", help="이 워커에 실제 전달한 승인된 정책")
     announce.add_argument("--issue-url", help="이 배정과 연결된 실제 작업 이슈 URL")
@@ -117,6 +126,8 @@ def arguments(commands):
     start = actions.add_parser("start")
     start.add_argument("name", choices=["auto", *NAMES])
     start.add_argument("--host", choices=["claude", "codex"])
+    start.add_argument("--role", action="append", choices=[*work_scope.ROLES, "all"], help="이번 실행의 담당 역할. 여러 번 지정 가능, all은 전체 담당")
+    start.add_argument("--regression", action="store_true", help="구현 전 기준 실행과 QA 재검사를 같은 조건으로 대조")
     start.add_argument("--task", required=True)
     start.add_argument("--topic", help="정책 원본 키")
     start.add_argument("--project", help="작업 프로젝트의 워크스페이스 상대 경로")
@@ -138,6 +149,7 @@ def arguments(commands):
     shown.add_argument("--request-id", required=True)
     resume = actions.add_parser("resume")
     resume.add_argument("id")
+    resume.add_argument("--role", action="append", choices=[*work_scope.ROLES, "all"], help="담당 범위 질문에 대한 이번 실행의 선택")
     resume.add_argument("--answer", required=True, help="결정 내용 또는 실패·중단 뒤 확인한 재시도 근거")
     resume.add_argument("--request-id", help="답변 대상 질문 ID 검증")
     resume.add_argument("--revise", action="store_true", help="화면 시안 수정 요청 후 새 판으로 재검토")
@@ -169,6 +181,9 @@ def database(root):
         CREATE TABLE IF NOT EXISTS ui_reviews (run TEXT, version TEXT, revision TEXT, path TEXT, status TEXT,
             PRIMARY KEY(run,version));
         CREATE TABLE IF NOT EXISTS ui_validations (run TEXT, version TEXT, report TEXT NOT NULL, PRIMARY KEY(run,version));
+        CREATE TABLE IF NOT EXISTS orca_checks (run TEXT PRIMARY KEY, baseline TEXT, verified TEXT);
+        CREATE TABLE IF NOT EXISTS reports (id TEXT PRIMARY KEY, run TEXT NOT NULL, step TEXT NOT NULL, status TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS reports_run ON reports(run);
         CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, run TEXT, message TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS lessons (
@@ -196,7 +211,7 @@ def load(db, run_id):
     row = db.execute("SELECT data FROM runs WHERE id=?", (run_id,)).fetchone()
     if row is None:
         raise ValueError(f"실행 ID를 찾을 수 없습니다: {run_id}")
-    return json.loads(row[0])
+    return reports.unpack(db, json.loads(row[0]))
 
 
 def notifications(db):
@@ -260,13 +275,13 @@ def record(db, root, run, message, worker_result=False):
             review = run["ui_preview"]
             if review.get("validation") and worker_result and current.get("step") == "ui-design-review":
                 db.execute("INSERT OR REPLACE INTO ui_validations VALUES(?,?,?)",
-                           (run["id"], review["version"], json.dumps(review["validation"], ensure_ascii=False)))
+                           (run["id"], review["version"], json.dumps({"document": reports.pack_validation(db, run["id"], review["validation"])})))
             db.execute("""INSERT INTO ui_reviews(run,version,revision,path,status) VALUES(?,?,?,?,?)
                        ON CONFLICT(run,version) DO UPDATE SET status=excluded.status""",
                        (run["id"], review["version"], review["revision"],
                         str(Path(review["path"]).relative_to(workspace.state_dir(root) / "runtime/ui-reviews")), review["status"]))
         db.execute("INSERT OR REPLACE INTO runs(id,data) VALUES(?,?)",
-                   (run["id"], json.dumps(run, ensure_ascii=False)))
+                   (run["id"], json.dumps(reports.pack(db, run), ensure_ascii=False)))
         db.execute("INSERT INTO events(run,message) VALUES(?,?)", (run["id"], line))
     activity.refresh_document(db, root, run["id"])
     print(activity.readable(line), file=sys.stderr, flush=True)
@@ -311,7 +326,8 @@ def provider(root, owner, role, host, is_policy, settings):
     if is_policy and (root / ".blue-harness.json").exists():
         cfg = root
     primary, agents = settings(cfg)
-    return agents.get(role) or (agents.get("implementer") if role == "developer" else None) or host or primary
+    fallback = (agents.get("developer") or agents.get("implementer")) if role in (*work_scope.ROLES, "developer") else None
+    return agents.get(role) or fallback or host or primary
 
 
 def summary(run, root):
@@ -320,6 +336,8 @@ def summary(run, root):
     path = activity.document_path(workspace.state_dir(root) / "runtime", run["id"])
     if path.is_file():
         result["journal_path"] = str(path)
+    if run.get("implementation_roles"):
+        result["implementation_roles"] = run["implementation_roles"]
     if run.get("health_notice"):
         result["health_notice"] = run["health_notice"]
     if run["workflow"] == "health-check" and run["history"]:
@@ -419,14 +437,24 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
     skill = step.get("skill")
     run.update(state="running", directory=str(folder), current=dict(step=step["id"], agent=role, skill=skill, runtime=runtime))
     role_text = (PLUGIN / "agents" / (role + ".md")).read_text(encoding="utf-8")
+    if role in work_scope.ROLES:
+        role_text += "\n" + (PLUGIN / "agents/developer.md").read_text(encoding="utf-8")
     skill_text = (PLUGIN / "skills" / skill / "SKILL.md").read_text(encoding="utf-8") if skill else ""
     profile = workspace.profile(root, owner)
     context = dict(task=run["task"], step=step["task"], project=handoff.profile(profile, role), topic=run["topic"],
                    policy=policy, workspace=str(root), working_directory=str(folder), prior=handoff.prior(run["history"], step["id"], role))
+    if run.get("implementation_roles"):
+        context["assigned_roles"] = run["implementation_roles"]
+    if step.get("role_scope"):
+        if run.get("work_issue"):
+            run["issue_scope"] = work_scope.issue_scope(owner, run["work_issue"])
+            context["issue_scope"] = run["issue_scope"]
+        context["requested_roles"] = run.get("requested_roles", [])
+        context["scope_priority"] = "이번 명시적 요청이 우선. 개인/팀 지침과 대상 라벨을 대조하고 본문에 언급된 타인 담당은 제외한다."
     if run["history"]:
         context["evidence_lookup"] = dict(cli=str(PLUGIN / "scripts/blue.py"), workspace=str(root),
                                           run=run["id"], entries=len(run["history"]))
-    if (role in {"developer", "reviewer", "qa"} and len(run["task"]) > 2500
+    if (role in {*work_scope.ROLES, "developer", "reviewer", "qa"} and len(run["task"]) > 2500
             and any(row.get("handoff", {}).get("constraints") for row in context["prior"])):
         context["task"] = run["task"][:600] + "…"
         context["task_lookup"] = {"entry": 0, "field": "task"}
@@ -516,11 +544,17 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
     if routing:
         output += (' 원인 조사만 요청했거나 실패한 CI를 진단할 때는 investigation을 선택한다. route 값: ' + ', '.join(NAMES + ["inquiry", "clarification"])
                    + '. 정책 워크플로우에는 요청에 대응하는 등록된 topic을 함께 반환한다.')
+    comparing = step.get("observation") or (role == "qa" and any("comparison" in h for h in run["history"]))
+    before = next((h["comparison"]["before"] for h in run["history"] if h.get("comparison", {}).get("before")), None)
+    if comparing:
+        output += "\n" + regression.PROMPT
+        if before:
+            context["baseline_cases"] = before
     prompt = (f"{instructions}\n{role_text}\n{skill_text}\n"
               "현재 단계를 직접 수행하고 다른 실행기를 호출하지 않는다. 원격 게시·병합·배포는 수행하지 않는다. "
               "변경은 지정된 작업 디렉터리에서만 한다. 로컬 이슈·PR 초안은 결과에 포함한다.\n"
               + json.dumps(context, ensure_ascii=False) + "\n" + output)
-    writable = role in {"developer", "specification", "architect", "policy", "planner", "qa"} and not step.get("readonly")
+    writable = role in {*work_scope.ROLES, "developer", "specification", "architect", "policy", "planner", "qa"} and not step.get("readonly")
     worker = dict(kind="cli", worker=uuid4().hex[:12], step=step["id"], role=role,
                   skill=skill, runtime=runtime, parent=run["id"])
     run["current"]["worker"] = worker["worker"]
@@ -538,18 +572,53 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
         trace["policy_reason"] = detour["decision"]
         trace["policy_topic"] = run["topic"]
         trace["requested_by"] = detour.get("requested_by")
-    if role == "developer" and context.get("applied_policies"):
+    if role in {*work_scope.ROLES, "developer"} and context.get("applied_policies"):
         trace["delivered"] = context["applied_policies"]
     if run.get("work_issue"):
         trace["issue_url"] = run["work_issue"]
+    if run.get("parallel") and step["id"] == "ui-preview":
+        trace["routed_by"] = run["parallel"].get("designed_by")
     record(db, root, run, workers.message(worker, "오케스트레이터 배정", step["task"],
                                          location=workers.location(folder), explain=True, **trace))
     observer = dict(root=str(root), run=run["id"], source=run["workflow"], worker=worker)
+    if comparing:
+        observer["compare_outputs"] = True
     stamp = pull_requests.snapshot(folder) if role in {"reviewer", "qa"} else None
     response = invoke(runtime, worker_directory, prompt, writable=writable or role == "ui-ux", capture=True, observer=observer)
     if response.returncode:
         raise ValueError(f"{runtime} 종료 코드 {response.returncode}. 실제 변경을 확인하고 재개하세요.")
     result = read_result(response.stdout.decode("utf-8"))
+    result.pop("comparison", None)
+    if comparing and result["status"] in {"ok", "rework"}:
+        try:
+            tree = stamp or pull_requests.snapshot(folder)
+            revision = (tree["base"] + " · " + tree["patch"]) if tree else workers.git(folder, "rev-parse", "HEAD")
+            comparison = regression.compare(result.get("comparisons"), response.observations,
+                revision or "로컬 작업 트리", before if role == "qa" else None,
+                defect=step.get("observation") == "defect", distinct_versions=run["workflow"] == "regression-test")
+        except ValueError as exc:
+            result.update(status="blocked", reason=str(exc), summary=str(exc))
+        else:
+            result["comparison"] = comparison
+            if role == "qa":
+                result["evidence"] = [f"{k} · {v['actual']}" for k, v in comparison["after"].items()]
+                if not all(v["passed"] for v in comparison["after"].values()):
+                    result.update(status="rework" if step.get("retry") else "blocked",
+                                  summary="동일 조건 재검사에서 기대 동작을 충족하지 못했습니다.")
+    if step.get("role_scope") and result["status"] == "ok":
+        roles, question = work_scope.resolve(run, result)
+        if question:
+            run["scope_question"] = True
+            result.update(status="decision", summary=question, question=question, reason=question)
+        else:
+            run.pop("scope_question", None)
+            run["implementation_roles"] = roles
+            if roles == ["backend"] and isinstance(result.get("flags"), dict):
+                result["flags"]["ui_review"] = False
+            if roles and "backend" not in roles and isinstance(result.get("flags"), dict):
+                if result["flags"].get("implementation_design"):
+                    result["flags"]["implementation_plan"] = True
+                result["flags"]["implementation_design"] = False
     if step["id"] == "ui-preview" and result["status"] == "ok":
         review = ui_review.render(worker_directory, folder, run.get("work_issue", ""))
         review.update(design_targets=ui_review.design_targets(root, worker_directory),
@@ -601,6 +670,7 @@ def begin_policy_change(root, run, topic, decision):
                     {"implementation-design", "ui-preview", "implementation-plan"} and parent["flags"].get(step.get("when"))), implementation)
     parent["cursor"] = min(parent["cursor"], revisit)
     run.pop("approved_ui", None)
+    parallel_work.discard(root, run)
     parent["flags"]["implemented"] = False
     parent.update(decision=decision, start=len(run["history"]), requested_by=(run.get("current") or {}).get("worker"))
     policy_steps = [s for s in steps("policy-change") if s["id"] not in {"issue-draft", "issue-publish"}]
@@ -637,6 +707,47 @@ def finish_policy_change(db, root, run):
     record(db, root, run, handoff)
 
 
+def dispatch_roles(db, root, run, settings, roles):
+    batch = run["parallel"]
+    source = Path(run["directory"])
+    owner = destination(root, run)[0]
+    for role in roles:
+        if role not in batch["jobs"]:
+            runtime = provider(root, owner, role, run["host"], False, settings)
+            project_rules = rules.resolve(owner, role, "implement-step", run["workflow"], "implement")
+            key = parallel_work.prepare(root, run, source, role, runtime, project_rules)
+            batch["jobs"][role] = key
+            record(db, root, run, activity.AGENTS[role] + " 작업 사본 준비 · " + key)
+        parallel_work.launch(root, run["id"], batch["jobs"][role])
+
+
+def join_roles(db, root, run, settings, locks, held):
+    batch = run["parallel"]
+    source = checkout(root, run, destination(root, run)[0])
+    if source not in held:
+        locks.enter_context(lock(root, "project:" + str(source)))
+        held.add(source)
+    run["directory"] = str(source)
+    run.update(state="running", current={"step":"implement"})
+    dispatch_roles(db, root, run, settings, batch["tasks"])
+    summaries = []
+    for role, key in batch["jobs"].items():
+        result = parallel_work.wait_result(root, run["id"], key)
+        summaries.append(activity.AGENTS[role] + " · " + result["summary"])
+        if result["status"] != "ok":
+            # No draft is applied until every worker succeeds. Keep it for diagnosis.
+            batch["retry_role"] = role
+            return result
+    try:
+        parallel_work.integrate(root, run, source)
+    except ValueError as exc:
+        parallel_work.discard(root, run)
+        return dict(status="blocked", summary=str(exc) + " 재개하면 담당 범위의 현재 원본에서 순차 구현합니다.")
+
+    batch["joined"] = True
+    return dict(status="ok", summary="역할별 구현 합류 · " + "\n".join(summaries))
+
+
 def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
     locks = ExitStack()
     held = set()
@@ -648,6 +759,11 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                 run["cursor"] += 1
                 record(db, root, run, step["id"] + " 조건에 따라 생략")
                 continue
+            batch = run.get("parallel")
+            if batch and "backend" in batch["tasks"] and step["id"] in {"ui-preview", "implementation-plan"}:
+                dispatch_roles(db, root, run, settings, ["backend"])
+            if step["id"] == "implement" and len(run.get("implementation_roles", [])) == 1:
+                step = dict(step, agent=run["implementation_roles"][0])
             if "approval" in step:
                 run.update(state="waiting", current={"step": step["id"]}, reason=step["approval"], approval=True)
                 if step["id"] == "ui-approval":
@@ -683,7 +799,9 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                     record(db, root, run, "공용 QA 환경 사용 순서 대기 · " + resource)
                     stage_locks.enter_context(lock(root, "qa:" + resource, wait=True))
                     record(db, root, run, "공용 QA 환경 확보 · " + resource)
-                if step["id"] == "ui-sync" and run.get("pending_ui_sync"):
+                if step["id"] == "implement" and batch and not batch.get("joined"):
+                    result = join_roles(db, root, run, settings, locks, held)
+                elif step["id"] == "ui-sync" and run.get("pending_ui_sync"):
                     result = run["pending_ui_sync"]
                 else:
                     result = execute_step(db, root, run, step, invoke, settings, locks, held)
@@ -698,6 +816,23 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                     result["summary"] += " · 반영 경로 " + ", ".join(sync["hashes"])
             status, detail = result["status"], result["summary"]
             item = dict(step=step["id"], status=status, summary=detail)
+            if status == "ok" and (step.get("parallel_contract") or
+                    step.get("role_scope") and not result.get("flags", {}).get("implementation_design")):
+                if result.get("parallel_plan"):
+                    candidate = parallel_work.plan(result["parallel_plan"], run.get("implementation_roles", []), Path(run["directory"]))
+                    if candidate:
+                        candidate["designed_by"] = run["current"].get("worker")
+                        run["parallel"] = candidate
+                    else:
+                        item["summary"] += " · 독립 범위가 확인되지 않아 순차 구현"
+            if "comparison" in result:
+                item["comparison"] = result["comparison"]
+                if step.get("observation"):
+                    run["flags"]["regression_check"] = False
+            if step.get("role_scope") and status == "ok":
+                item["scope_evidence"] = result.get("scope_evidence") or run.get("issue_scope", {}).get("labels", [])
+                if not any("comparison" in h for h in run["history"]):
+                    run["flags"]["regression_check"] = run["flags"].get("regression_check") or result.get("regression_check") is True
             if result.get("handoff"):
                 item["handoff"] = handoff.selection(result["handoff"])
             if step["id"] == "ui-preview" and status == "ok":
@@ -708,8 +843,9 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                 item["validation"] = result["validation"]
                 run["ui_preview"].update(status="검토 대기" if status == "ok" else "검증 수정 요청",
                                          validation=result["validation"], reviewer=run["current"]["worker"])
-            if result.get("decision_kind") == "ui" and status == "decision" and step["agent"] in {"developer", "reviewer", "qa"} and any(s["id"] == "ui-preview" for s in run["steps"]):
+            if result.get("decision_kind") == "ui" and status == "decision" and step["agent"] in {*work_scope.ROLES, "developer", "reviewer", "qa"} and any(s["id"] == "ui-preview" for s in run["steps"]):
                 run["history"].append(item)
+                parallel_work.discard(root, run)
                 run["flags"].update(ui_review=True, implemented=False)
                 run.pop("approved_ui", None)
                 run["cursor"] = next(i for i, s in enumerate(run["steps"]) if s["id"] == "ui-preview")
@@ -827,6 +963,8 @@ def command_once(args, root, default_project, invoke, settings):
         step = next((s for s in defined if s["id"] == args.step), None)
         if step is None:
             raise ValueError(f"단계를 찾을 수 없습니다: {args.step}")
+        if args.role and step["id"] == "implement":
+            step = dict(step, agent=args.role)
         brief = dict(workflow=args.name, **step)
         if "agent" in step:
             brief["instructions"] = (PLUGIN / "agents" / (step["agent"] + ".md")).read_text(encoding="utf-8")
@@ -837,6 +975,10 @@ def command_once(args, root, default_project, invoke, settings):
             brief["destination"] = workspace.target(root if (root / workspace.STATE / workspace.INDEX).is_file() else None,
                                                     args.topic)
             owner = Path(brief["destination"]["project"])
+        if args.issue_url and step.get("role_scope"):
+            brief["issue_scope"] = work_scope.issue_scope(owner, args.issue_url)
+        if step.get("observation") or step["id"] == "qa":
+            brief["comparison_procedure"] = regression.PROMPT
         brief["project"] = handoff.profile(workspace.profile(root, owner), step.get("agent"))
         if "agent" in step:
             brief["runtime"] = provider(root, owner, step["agent"], args.host, bool(args.topic), settings)
@@ -868,6 +1010,29 @@ def command_once(args, root, default_project, invoke, settings):
                     if not db.execute("UPDATE health_findings SET decision='keep' WHERE id=? AND active=1", (args.id,)).rowcount:
                         raise ValueError("현재 점검에 표시된 제안 ID가 필요합니다.")
             emit(health.report(db))
+            return 0
+        if op == "archive-reports":
+            check_local_worker()
+            converted = 0
+            for key, raw in db.execute("SELECT id,data FROM runs").fetchall():
+                prior = json.loads(raw)
+                if prior["state"] not in {"completed", "cancelled"}:
+                    continue
+                with db:
+                    stored = json.dumps(reports.pack(db, prior), ensure_ascii=False)
+                    if stored != raw:
+                        changed = db.execute("UPDATE runs SET data=? WHERE id=? AND data=?", (stored, key, raw))
+                        converted += changed.rowcount
+                if stored != raw:
+                    activity.refresh_document(db, root, key)
+            with db:
+                for run_id, version, raw in db.execute("SELECT run,version,report FROM ui_validations").fetchall():
+                    data = json.loads(raw)
+                    if "document" not in data:
+                        doc = reports.pack_validation(db, run_id, data)
+                        db.execute("UPDATE ui_validations SET report=? WHERE run=? AND version=? AND report=?",
+                                   (json.dumps({"document": doc}), run_id, version, raw))
+            emit(dict(converted_runs=converted, directory=str(reports.directory(db))))
             return 0
         if op == "evidence":
             run = load(db, args.id)
@@ -923,7 +1088,7 @@ def command_once(args, root, default_project, invoke, settings):
             with db:
                 if args.approved_revision:
                     db.execute("INSERT OR REPLACE INTO ui_validations VALUES(?,?,?)",
-                               (run_id, version, json.dumps(report["validation"], ensure_ascii=False)))
+                               (run_id, version, json.dumps({"document": reports.pack_validation(db, run_id, report["validation"])})))
                 if args.issue_url:
                     store_run_issue(db, run_id, args.issue_url, "assigned")
                 db.execute("""INSERT INTO ui_reviews VALUES(?,?,?,?,?) ON CONFLICT(run, version)
@@ -1012,6 +1177,9 @@ def command_once(args, root, default_project, invoke, settings):
             if not args.id.strip() or not args.task.strip():
                 raise ValueError("확인한 Run ID와 요청을 지정하세요.")
             run_id = "orca:" + args.id
+            if args.event == "completed" and db.execute(
+                    "SELECT 1 FROM orca_checks WHERE run=? AND verified IS NULL", (run_id,)).fetchone():
+                raise ValueError("실제 기준 검사와 동일 조건의 QA 통과 보고서가 필요합니다.")
             message = activity.COORDINATOR + json.dumps(dict(state=args.event, task=args.task), ensure_ascii=False)
             with db:
                 if args.issue_url:
@@ -1026,6 +1194,8 @@ def command_once(args, root, default_project, invoke, settings):
                 raise ValueError("알림에 해당하는 에이전트 단계를 찾을 수 없습니다.")
             if args.event in {"progress", "approval_required", "auto_rework"} and not (args.message or "").strip():
                 raise ValueError("진행 중인 작업을 --message에 지정하세요.")
+            if args.role and step["id"] == "implement":
+                step = dict(step, agent=args.role)
             worker = dict(kind="orca", worker=args.dispatch, step=args.step, role=step["agent"],
                           skill=step.get("skill"), runtime=args.runtime, parent=args.run_id)
             extra = {}
@@ -1046,7 +1216,42 @@ def command_once(args, root, default_project, invoke, settings):
             detail = args.message or (step["task"] if args.event == "started" else "")
             message = workers.message(worker, state, detail, explain=args.event == "started", **extra)
             run_id = "orca:" + (args.run_id or args.dispatch)
-            activity.external_event(db, run_id, args.name, message)
+            with db:
+                check = db.execute("SELECT baseline FROM orca_checks WHERE run=?", (run_id,)).fetchone()
+                comparing = step.get("observation") or (args.step == "qa" and
+                    (check or args.name in {"bug-fix", "regression-test"}))
+                if comparing and args.event == "started":
+                    if step.get("observation"):
+                        db.execute("INSERT OR REPLACE INTO orca_checks VALUES(?,NULL,NULL)", (run_id,))
+                    else:
+                        db.execute("UPDATE orca_checks SET verified=NULL WHERE run=?", (run_id,))
+                if comparing and args.event in {"completed", "auto_rework"}:
+                    if not args.trace_file:
+                        raise ValueError("현재 Dispatch의 --trace-file로 실제 명령과 관찰값을 확인하세요.")
+                    final, commands = regression.decode(args.runtime, args.trace_file.read_bytes())
+                    result = read_result(final.decode())
+                    if result["status"] not in {"ok", "rework"}:
+                        raise ValueError("완료 또는 재작업 판정을 담은 Dispatch 기록이 필요합니다.")
+                    before = None
+                    if args.step == "qa":
+                        if not check or not check[0]:
+                            raise ValueError("이 Orca Run의 수정 전 기준 검사 보고서가 필요합니다.")
+                        before = reports.load(reports.directory(db), check[0])[1]["comparison"]["before"]
+                    values = regression.compare(result.get("comparisons"), commands, "외부 Dispatch", before,
+                                                defect=step.get("observation") == "defect", distinct_versions=args.name == "regression-test")
+                    passed = all(v["passed"] for v in values.get("after", {}).values())
+                    if args.event == "completed" and (not passed or result["status"] != "ok"):
+                        raise ValueError("현재 관찰값이 기대값과 다릅니다. 재작업으로 기록하세요.")
+                    doc = reports.store(db, reports.directory(db), run_id, args.step, result["status"],
+                                        {"summary": result["summary"], "comparison": values, "dispatch": args.dispatch})
+                    if before is None:
+                        db.execute("INSERT OR REPLACE INTO orca_checks VALUES(?,?,NULL)", (run_id, doc))
+                    else:
+                        db.execute("UPDATE orca_checks SET verified=? WHERE run=?",
+                                   (doc if args.event == "completed" else None, run_id))
+                    extra["document"] = doc
+                    message = workers.message(worker, state, detail, **extra)
+                activity.external_event(db, run_id, args.name, message)
             activity.refresh_document(db, root, run_id)
             if sys.platform == "darwin" and notifications(db):
                 desktop_notice(state + " · " + step["agent"])
@@ -1080,6 +1285,7 @@ def command_once(args, root, default_project, invoke, settings):
             with lock(root, "run:" + args.id):
                 run = load(db, args.id)
                 if run["state"] not in {"completed", "cancelled"}:
+                    parallel_work.discard(root, run)
                     run.update(state="cancelled", reason=args.reason)
                     if run.get("ui_preview", {}).get("status") in {"검토 대기", "검증 대기"}:
                         run["ui_preview"]["status"] = "취소"
@@ -1093,6 +1299,10 @@ def command_once(args, root, default_project, invoke, settings):
                        task=args.task, steps=[ROUTE] if args.name == "auto" else steps(args.name),
                        project=project, isolate=args.worktree, history=[], cursor=0, flags={},
                        state="ready", current=None, reworks=0, reason="")
+            if getattr(args, "regression", False):
+                run["flags"]["regression_check"] = True
+            if getattr(args, "role", None):
+                run["requested_roles"] = args.role
             if args.name != "health-check":
                 notice = health.notice(health.check(db, root, root / project))
                 if notice:
@@ -1126,6 +1336,13 @@ def command_once(args, root, default_project, invoke, settings):
                     raise ValueError("이미 처리되었거나 다른 질문에 대한 답변입니다.")
                 if not args.answer.strip():
                     raise ValueError("재개 근거를 입력하세요.")
+                if getattr(args, "role", None):
+                    if (run.get("current") or {}).get("step") != "preflight":
+                        raise ValueError("담당 역할 변경은 구현 전 점검에서만 가능합니다.")
+                    run["requested_roles"] = args.role
+                if run.get("parallel", {}).get("retry_role"):
+                    batch = run["parallel"]
+                    batch["jobs"].pop(batch.pop("retry_role"), None)
                 needs_approval = activity.needs_approval(run)
                 revising = getattr(args, "revise", False)
                 ui_gate = (run.get("current") or {}).get("step") == "ui-approval" and run["state"] == "waiting"
@@ -1174,10 +1391,14 @@ def command_once(args, root, default_project, invoke, settings):
                     topic = args.topic or (run.get("pending_policy") or {}).get("topic") or run["topic"]
                     begin_policy_change(root, run, topic, args.answer)
                 elif revising:
+                    prior_batch = parallel_work.discard(root, run)
                     run["ui_reworks"] = 0
                     run["ui_preview"]["status"] = "수정 요청"
                     run.pop("approved_ui", None)
-                    run["cursor"] = next(i for i,s in enumerate(run["steps"]) if s["id"] == "ui-preview")
+                    restart = "ui-preview"
+                    if prior_batch:
+                        restart = "implementation-design" if run["flags"].get("implementation_design") else "preflight"
+                    run["cursor"] = next(i for i,s in enumerate(run["steps"]) if s["id"] == restart)
                 elif step["id"] == "ui-design-review" and run["ui_preview"]["status"] == "검증 수정 요청" and run.get("ui_reworks", 0) >= 3:
                     run["ui_reworks"] = 0
                     run["cursor"] = next(i for i, s in enumerate(run["steps"]) if s["id"] == "ui-preview")
@@ -1198,6 +1419,8 @@ def command_once(args, root, default_project, invoke, settings):
             if question:
                 result.update(approval_request=question, request_id=run.get("request_id"),
                               waiting_for="question_delivery")
+                if (run.get("current") or {}).get("step") == "ui-approval":
+                    result["preview_url"] = Path(run["ui_preview"]["path"]).as_uri()
                 if sys.stdin.isatty() and sys.stderr.isatty():
                     if (run.get("current") or {}).get("step") == "ui-approval":
                         import webbrowser
@@ -1225,6 +1448,7 @@ def command_once(args, root, default_project, invoke, settings):
                                 record(db, root, run, "질문 입력 종료 · 미응답")
                                 return 0
                     if reply == "/cancel" or (is_rework and reply.upper() == "B"):
+                        parallel_work.discard(root, run)
                         run.update(state="cancelled", reason="사용자가 터미널에서 실행 취소")
                         if run.get("ui_preview", {}).get("status") in {"검토 대기", "검증 대기"}:
                             run["ui_preview"]["status"] = "취소"

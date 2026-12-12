@@ -57,7 +57,7 @@ def prior(history, step, role):
             latest[("retry", phase, status)] = i
         if role in {"reviewer", "qa"} and phase in {"implement", "review"}:
             latest[("result", phase)] = i
-        if role in {"developer", "ui-ux"} and status == "rework":
+        if role in {"developer", "backend", "frontend", "app", "ui-ux"} and status == "rework":
             latest[("rework", phase)] = i
     if history:
         latest["previous"] = len(history)

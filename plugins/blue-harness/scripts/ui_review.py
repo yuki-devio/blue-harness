@@ -283,6 +283,7 @@ def apply_targets(root, review, staging, hashes):
 
 
 def archived(db, query=""):
+    import reports
     if not db or not db.execute("SELECT 1 FROM sqlite_master WHERE name='ui_reviews'").fetchone():
         return []
     sql = """SELECT u.run,u.version,u.revision,u.path,u.status,i.repository,i.number
@@ -306,7 +307,9 @@ def archived(db, query=""):
     for row in db.execute(sql + " ORDER BY u.rowid DESC", args):
         item = dict(zip(keys, row))
         if has_reports and row[-1]:
-            item["validation"] = json.loads(row[-1])
+            validation = json.loads(row[-1])
+            item["validation"] = (reports.load(reports.directory(db), validation["document"])[1]["validation"]
+                                  if "document" in validation else validation)
         items.append(item)
     return items
 
