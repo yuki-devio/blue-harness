@@ -1,6 +1,7 @@
 """Extract approved screen visuals and UX links from the immutable comparison HTML."""
 from __future__ import annotations
 import base64
+import re
 import hashlib
 from html import escape
 from html.parser import HTMLParser
@@ -46,6 +47,10 @@ class ApprovedBoard(HTMLParser):
             self.state["visual"] = (tag, attrs["src" if tag == "img" else "srcdoc"])
         elif tag in ("h2", "p", "li") and not self.in_figure:
             self.text_tag, self.text, self.target = tag, [], None
+        elif tag == "a" and attrs.get("data-design-tool") == "figma":
+            url = attrs.get("href", "")
+            if re.fullmatch(r"https://www\.figma\.com/design/[A-Za-z0-9]+/_\?node-id=[0-9]+-[0-9]+", url):
+                self.state["figma_url"] = url
         elif tag == "a" and self.text_tag == "li":
             self.target = attrs["href"][1:] if attrs["href"].startswith("#") else attrs["href"]
 

@@ -13,6 +13,7 @@ import stat
 import struct
 import tempfile
 
+import ui_figma
 from ui_html import SourcePage
 
 
@@ -198,6 +199,12 @@ def render(directory, source, issue="", *, require_platforms=False, require_all_
     ids = [required(s, "id") for s in states]
     if len(set(ids)) != len(ids) or not all(re.fullmatch(r"[A-Za-z0-9_-]+", key) for key in ids):
         raise ValueError("화면 상태마다 고유한 영문·숫자 ID가 필요합니다.")
+    figma = spec.get("figma")
+    if figma is not None:
+        origin, frames = ui_figma.nodes(spec)
+        exports = figma.get("exports")
+        if not isinstance(exports, dict) or set(exports) != set(ids):
+            raise ValueError("승인 비교서에 모든 Figma 프레임의 실제 PNG 내보내기가 필요합니다.")
     if surface_mode not in (None, "affected", "all"):
         raise ValueError("화면 검토 모드는 affected 또는 all입니다.")
     identified = any("screen_id" in state for state in states)
@@ -227,6 +234,12 @@ def render(directory, source, issue="", *, require_platforms=False, require_all_
             ratio = state.get("pixel_ratio", 1)
             if type(ratio) not in (int, float) or not 0 < ratio <= 10 or abs(state["viewport"][0] * ratio - size[0]) > 1:
                 raise ValueError(f"{key}의 PNG 너비와 기록한 뷰포트·배율이 일치하지 않습니다.")
+        frame_link = ""
+        if figma is not None:
+            if not proposed.startswith(b"\x89PNG") or digest(proposed) != exports[key]:
+                raise ValueError(f"{key}의 Figma 내보내기와 비교 이미지가 다릅니다.")
+            url = ui_figma.node_url(origin, frames[key])
+            frame_link = f'<p><a data-design-tool="figma" href="{url}">Figma에서 이 프레임 열기</a></p>'
         boxes = state.get("regions")
         if not isinstance(boxes, list) or not boxes:
             raise ValueError("각 시안의 수정 범위를 regions에 표시하세요.")
@@ -263,7 +276,7 @@ def render(directory, source, issue="", *, require_platforms=False, require_all_
             status = "proposal" if proposal else "live"
             attributes += f' data-screen-id="{state["screen_id"]}" data-design-status="{status}"'
         sections.append(f'<section id="{key}"{attributes}><h2>{title}</h2><p>{description}</p><p>진입 동작 · {trigger}</p>'
-                        + '<div class="pair">' + left + figure(proposed, "변경 시안", boxes, size) + '</div>'
+                        + frame_link + '<div class="pair">' + left + figure(proposed, "변경 시안", boxes, size) + '</div>'
                         + ('<ul>' + ''.join(links) + '</ul>' if links else '<p>이 흐름의 종료 상태</p>') + '</section>')
         if proposed.startswith(b"\x89PNG") and (kind == "new" or before.startswith(b"\x89PNG")):
             pixel_states.append(key)

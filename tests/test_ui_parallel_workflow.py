@@ -25,12 +25,23 @@ import workflow
 
 class ParallelDesignWorkflowTest(unittest.TestCase):
     def test_issue_review_fans_out_joins_and_gets_one_approval(self):
+        self.check_design_workflow("pen")
+
+    def test_figma_issue_section_workers_export_and_get_one_approval(self):
+        self.check_design_workflow("figma")
+
+    def check_design_workflow(self, editor):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         project = Path(temp.name).resolve()
         subprocess.run(["git", "init", "-q", str(project)], check=True)
         (project / "form.md").write_text("새 상품 등록 PC 웹 화면")
-        (project / ".blue-harness.json").write_text(json.dumps({"ui_review": {"pen_runtimes": ["claude", "codex"]}}))
+        cfg = {editor + "_runtimes": ["claude", "codex"]}
+        if editor == "figma":
+            cfg["figma_file"] = "https://www.figma.com/design/Service123/Work"
+        else:
+            cfg["design_tool"] = "pen"
+        (project / ".blue-harness.json").write_text(json.dumps({"ui_review": cfg}))
         states = ["photos", "shipping", "form"]
         tasks = [dict(id=k, task=k, states=[k]) for k in states[:2]]
         spec = dict(design_targets=[], source_files=["form.md"], capture_evidence="제품 지침에 따른 신규 화면",
@@ -39,6 +50,8 @@ class ParallelDesignWorkflowTest(unittest.TestCase):
                         dict(id=k, screen_id="listing", logical_state=k, platform="desktop-web", title=k, kind="new",
                              description="상품 등록 정보", trigger="판매자 진입", regions=[[10, 20, 30, 10]],
                              viewport=[800, 100], transitions=[]) for k in states])
+        if editor == "figma":
+            spec["figma_integration"] = spec.pop("pen_integration")
         rendezvous = Barrier(2)
         lock = Lock()
         edited = {}
@@ -55,12 +68,22 @@ class ParallelDesignWorkflowTest(unittest.TestCase):
                     rendezvous.wait(timeout=5)
                 else:
                     self.assertCountEqual(edited, ["photos", "shipping"])
+                if editor == "figma":
+                    node = spec["figma"]["frames"][key]
+                    self.assertIn("node-id=" + node.replace(":", "-"), json.loads(prompt.splitlines()[-1])["frame_urls"][key])
+                    (cwd / (key + ".png")).write_bytes(solid_png(800, 100, b"abc"))
+                    (cwd / "exports.json").write_text(json.dumps({key: node}))
                 with lock:
                     edited[key] = runtime
             elif worker["step"] == "ui-preview":
                 leads.append(worker["worker"])
+                if editor == "figma":
+                    ctx = next(json.loads(x) for x in prompt.splitlines() if x.startswith('{"task":'))
+                    target = ctx["figma_target"]
+                    self.assertEqual(target["section"], "demo/store#8")
+                    spec["figma"] = dict(target, section_id="1:5", frames={key: "2:" + str(i) for i, key in enumerate(states)})
                 (cwd / "screens.json").write_text(json.dumps(spec))
-                result["pen_flows"] = tasks
+                result[editor + "_flows"] = tasks
             else:
                 self.assertEqual(worker["step"], "ui-design-review")
                 reviewed.append(worker["worker"])
@@ -94,7 +117,7 @@ class ParallelDesignWorkflowTest(unittest.TestCase):
                 self.assertEqual(workflow.command(parsed, project, project, model, blue.settings), 0, stdout.getvalue())
             return json.loads(stdout.getvalue())
 
-        with patch.object(ui_pen_canvas, "available", return_value=True), patch.object(design_pen_export, "opened_document", return_value=nullcontext()), patch.object(design_pen_export, "export_frames", side_effect=export), patch.object(design_master, "queue_projection", return_value={}):
+        with patch("ui_figma.webbrowser.open") as opened, patch.object(ui_pen_canvas, "available", return_value=True), patch.object(design_pen_export, "opened_document", return_value=nullcontext()), patch.object(design_pen_export, "export_frames", side_effect=export), patch.object(design_master, "queue_projection", return_value={}):
             run = call("start", "ui-review", "--task", "상품 등록 흐름", "--issue-url", "https://github.com/demo/store/issues/8")
             self.assertEqual(run["state"], "waiting", run.get("reason"))
             self.assertEqual(run["current"]["step"], "ui-approval")
@@ -102,13 +125,23 @@ class ParallelDesignWorkflowTest(unittest.TestCase):
             result = call("resume", run["id"], "--approve", "--request-id", run["request_id"], "--answer", "승인")
             self.assertEqual(result["state"], "completed", result.get("reason"))
 
+        if editor == "figma":
+            opened.assert_any_call("https://www.figma.com/design/Service123/_?node-id=1-5")
         runtime = project / ".blue-harness/runtime"
         index = runtime / "tasks" / run["id"] / "README.md"
         self.assertEqual(len(leads), 1)
         self.assertEqual(len(reviewed), 1)
         self.assertNotEqual(leads, reviewed)
-        for label in ("HTML 비교서", "Pen 캔버스"):
+        for label in (["HTML 비교서", "Pen 캔버스"] if editor == "pen" else ["HTML 비교서"]):
             targets = re.findall(r"\[" + label + r"\]\(([^)]+)\)", index.read_text())
             self.assertEqual(len(targets), 1, label)
             self.assertTrue((index.parent / unquote(targets[0])).is_file())
         self.assertIn("demo/store#8", index.read_text())
+        if editor == "figma":
+            html = (index.parent / unquote(targets[0])).read_text()
+            import design_approval
+            path = index.parent / unquote(targets[0])
+            accepted = design_approval.read_board(path, design_master.sha(path.read_bytes()), project / "readback")
+            self.assertEqual(len({s["figma_url"] for s in accepted}), len(states))
+            for node in spec["figma"]["frames"].values():
+                self.assertIn("?node-id=" + node.replace(":", "-"), html)

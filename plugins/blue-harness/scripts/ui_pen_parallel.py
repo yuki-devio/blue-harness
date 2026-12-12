@@ -6,12 +6,13 @@ from pathlib import Path
 import re
 from uuid import uuid4
 
+import ui_figma
 import ui_review
 import workers
 import workspace
 
 
-def load_plan(directory, raw_flows):
+def load_plan(directory, raw_flows, *, provider="pen"):
     spec = workspace.read_object(ui_review.local_file(directory, "screens.json"))
     states = spec.get("states")
     if not isinstance(states, list) or not all(isinstance(s, dict) for s in states):
@@ -19,12 +20,12 @@ def load_plan(directory, raw_flows):
     ids = [state.get("id") for state in states]
     if not all(isinstance(key, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", key) for key in ids) or len({key.casefold() for key in ids}) != len(ids):
         raise ValueError("캔버스 상태 ID는 고유한 영문·숫자 식별자여야 합니다.")
-    if not isinstance(raw_flows, list) or len(raw_flows) < 2:
-        raise ValueError("병렬 설계에는 독립된 흐름이 둘 이상 필요합니다.")
+    if not isinstance(raw_flows, list) or len(raw_flows) < (1 if provider == "figma" else 2):
+        raise ValueError("캔버스에 배정할 UX 흐름이 부족합니다.")
     claimed = set()
     flow_ids = set()
     flows = []
-    integration = spec.get("pen_integration")
+    integration = spec.get(provider + "_integration")
     if integration is not None and not isinstance(integration, dict):
         raise ValueError("통합 프레임에 task와 states가 필요합니다.")
     assignments = [*raw_flows, dict(integration, id="integration")] if integration is not None else raw_flows
@@ -49,17 +50,23 @@ def design(directory, context, raw_flows, invoke, runtime, runtimes, observer, l
     import ui_pen_canvas
     from workflow import read_result
 
-    spec, flows = load_plan(directory, raw_flows)
+    figma = context.get("figma_target")
+    provider = "figma" if figma else "pen"
+    spec, flows = load_plan(directory, raw_flows, provider=provider)
     hashes = {}
     for state in spec["states"]:
         if state.get("kind") == "existing":
             ui_review.verified_baseline(directory, Path(context["source_directory"]), state, hashes)
-    canvas = ui_pen_canvas.prepare(directory, spec)
+    if figma:
+        canvas = ui_figma.check(spec, figma)
+        ui_figma.show(canvas)
+    else:
+        canvas = ui_pen_canvas.prepare(directory, spec)
     by_id = {state["id"]: state for state in spec["states"]}
     pool_size = min(len(flows), len(runtimes)) if runtimes else min(len(flows), 3)
     worker_settings = runtimes or [runtime] * pool_size
     states = set()
-    log(observer["worker"], "Pen 병렬 설계", str(canvas))
+    log(observer["worker"], provider + " 시안 설계", str(canvas))
 
     def dispatch(flow, cli, worker, integration=False):
         job = directory / "workers" / flow["id"]
@@ -77,6 +84,10 @@ def design(directory, context, raw_flows, invoke, runtime, runtimes, observer, l
                   "다른 프레임을 편집하거나 디스크에서 .pen을 직접 덮어쓰지 않는다. "
                   "완료 결과는 JSON {status,summary}다. 연결 또는 작업 실패는 blocked와 reason, "
                   "정책 선택은 decision과 question을 반환한다. HTML은 코디네이터가 생성한다.\n")
+        if figma:
+            origin, nodes = ui_figma.nodes(spec)
+            brief["frame_urls"] = {k: ui_figma.node_url(origin, nodes[k]) for k in flow["states"]}
+            prompt = ui_figma.WORKER
         if integration:
             prompt += "완료된 다른 프레임의 요소를 재사용해 결합된 화면과 교차 동작을 확인한다.\n"
         response = invoke(cli, job, prompt + json.dumps(brief, ensure_ascii=False),
@@ -112,12 +123,18 @@ def design(directory, context, raw_flows, invoke, runtime, runtimes, observer, l
         return next((r for r in failures if r["status"] == "decision"), failures[0] if failures else None)
 
     failure = wave(flows)
-    if not failure and spec.get("pen_integration"):
-        failure = wave([dict(spec["pen_integration"], id="integration")], integration=True)
+    if not failure and spec.get(provider + "_integration"):
+        failure = wave([dict(spec[provider + "_integration"], id="integration")], integration=True)
     if failure:
         return failure
     if states != set(by_id):
         raise ValueError("완료되지 않은 프레임이 있습니다.")
+    if figma:
+        assignments = list(flows)
+        if spec.get("figma_integration"):
+            assignments.append(dict(spec["figma_integration"], id="integration"))
+        ui_figma.finish(directory, spec, assignments)
+        return dict(status="ok", summary="Figma 시안 설계 완료", figma_canvas=canvas)
     ui_pen_canvas.finish(directory, canvas, spec)
     (directory / "screens.json").write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
     return dict(status="ok", summary="독립 UX 흐름 합류", pen_canvas=str(canvas))

@@ -162,7 +162,9 @@ def sync_approvals(root, db):
                             issue=f"{repository}#{number}" if repository else "")
                 for screen_id in dict.fromkeys(s["screen_id"] for s in states):
                     selected = [s for s in states if s["screen_id"] == screen_id]
-                    version(index, f"local/{project}/{screen_id}", screen_id, selected, meta, merge=True)
+                    frames = {s["id"]: s["figma_url"] for s in selected if s.get("figma_url")}
+                    provenance = dict(meta, figma_frames=frames) if frames else meta
+                    version(index, f"local/{project}/{screen_id}", screen_id, selected, provenance, merge=True)
                 index["approvals"][receipt] = "반영" if states else "이전 형식 · 원본 HTML 참조"
             except (ValueError, OSError) as exc:
                 errors[receipt] = str(exc)

@@ -32,6 +32,15 @@ def settings(root, owner):
         if key in config and (not isinstance(config[key], str) or not config[key].strip()
                               or config[key].startswith("-") or any(c.isspace() for c in config[key])):
             raise ValueError(f"ui_review.{key}에 실제 Git 이름을 지정하세요.")
+    config.setdefault("design_tool", "figma")
+    if config["design_tool"] not in ("figma", "pen", "html"):
+        raise ValueError("ui_review.design_tool에는 figma, pen 또는 html을 지정하세요.")
+    if "figma_file" in config:
+        import ui_figma
+        config["figma_file"] = ui_figma.file_url(config["figma_file"])
+    slots = config.get("figma_runtimes", [])
+    if not isinstance(slots, list) or len(slots) > 6 or any(r not in ("claude", "codex") for r in slots):
+        raise ValueError("ui_review.figma_runtimes에는 최대 6개의 claude 또는 codex 실행 슬롯을 지정하세요.")
     if type(config.get("pen_parallel", True)) is not bool:
         raise ValueError("ui_review.pen_parallel은 true 또는 false여야 합니다.")
     runtimes = config.get("pen_runtimes", [])

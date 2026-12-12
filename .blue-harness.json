@@ -4,6 +4,7 @@
     "reviewer": "codex"
   },
   "ui_review": {
+    "design_tool": "figma",
     "surface_mode": "affected",
     "preapproved_rules": {},
     "mappings": [],

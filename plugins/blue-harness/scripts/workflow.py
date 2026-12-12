@@ -36,6 +36,7 @@ import work_scope
 import style_guide
 import ui_review
 import ui_policy
+import ui_figma
 import ui_pen_parallel
 import ui_source
 import design_changes
@@ -132,6 +133,14 @@ def arguments(commands):
     design_sync.add_argument("--due", action="store_true", help="일일 갱신 대상만 확인")
     remove = actions.add_parser("design-unlink", help="원본 연결·자동 갱신 해제 및 로컬 이력 보존")
     remove.add_argument("source_id")
+    for command in ("ui-figma-prepare", "ui-figma-finish"):
+        fig = actions.add_parser(command, help="서비스 Figma 파일의 이슈 섹션과 실제 PNG 배정 관리")
+        fig.add_argument("--directory", required=True, type=Path)
+        if command == "ui-figma-prepare":
+            fig.add_argument("--project")
+            fig.add_argument("--run-id", required=True)
+            fig.add_argument("--issue-url")
+            fig.add_argument("--plan", required=True, type=Path)
     pen_prepare = actions.add_parser("ui-pen-prepare", help="Orca UI 워커가 나눠 편집할 초안 캔버스와 프레임 배정 준비")
     pen_prepare.add_argument("--directory", type=Path, required=True, help="screens.json이 있는 이번 판의 작업 폴더")
     pen_prepare.add_argument("--plan", type=Path, required=True, help="pen_flows를 담은 설계 결과 JSON 또는 흐름 배열")
@@ -738,7 +747,11 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
         import ui_pen_canvas
         run["ui_draft"] = str(worker_directory)
         cfg = ui_policy.settings(root, owner)
-        context["pen_parallel_available"] = cfg.get("pen_parallel", True) and ui_pen_canvas.available()
+        context["design_tool"] = cfg["design_tool"]
+        if cfg["design_tool"] == "figma" and cfg.get("figma_file"):
+            context["figma_template"] = str(PLUGIN / "templates/figma-section.js")
+            context["figma_target"] = ui_figma.assignment(cfg, run.get("work_issue"), run["id"])
+        context["pen_parallel_available"] = cfg["design_tool"] == "pen" and cfg.get("pen_parallel", True) and ui_pen_canvas.available()
     if run.get("approved_ui"):
         ui_review.verify_board(run["approved_ui"])
         approved = run["approved_ui"]
@@ -912,10 +925,16 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
             result.update(status="blocked", summary=str(exc), reason=str(exc))
     if step["id"] == "ui-preview" and result["status"] == "ok":
         result.pop("pen_canvas", None)
-        if result.get("pen_flows"):
-            if not context["pen_parallel_available"]:
+        figma = context.get("figma_target")
+        if figma and not result.get("figma_flows"):
+            raise ValueError("등록된 Figma 파일에서 담당 프레임을 준비하고 figma_flows를 반환하세요.")
+        if result.get("figma_flows") and not figma:
+            raise ValueError("먼저 해당 서비스의 ui_review.figma_file을 등록하세요.")
+        if figma or result.get("pen_flows"):
+            if not figma and not context["pen_parallel_available"]:
                 raise ValueError("Pen 병렬 편집기를 사용할 수 없습니다. 이 시안은 HTML 경로로 준비하세요.")
-            runtimes = cfg.get("pen_runtimes", [])
+            editor = "figma" if figma else "pen"
+            runtimes = cfg.get(editor + "_runtimes", [])
             if run.get("ui_runtime"):
                 runtimes = [runtime] * (len(runtimes) or 3)
 
@@ -924,13 +943,13 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
                                                       routed_by=worker["worker"]))
 
             try:
-                outcome = ui_pen_parallel.design(worker_directory, context, result["pen_flows"], invoke,
+                outcome = ui_pen_parallel.design(worker_directory, context, result[editor + "_flows"], invoke,
                                                  runtime, runtimes, observer, pen_event, project_rules)
             except (ValueError, OSError) as exc:
                 outcome = dict(status="blocked", summary=str(exc), reason=str(exc))
             if outcome["status"] != "ok":
                 return outcome
-            result["pen_canvas"] = outcome["pen_canvas"]
+            result[editor + "_canvas"] = outcome[editor + "_canvas"]
         review = ui_review.render(worker_directory, folder, run.get("work_issue", ""),
                                   require_platforms=step.get("platform_review", False),
                                   require_all_surfaces=step.get("all_surface_review", False),
@@ -1635,6 +1654,20 @@ def command_once(args, root, default_project, invoke, settings):
                 row["path"] = str(workspace.state_dir(root) / "runtime/ui-reviews" / row["path"])
             emit(rows)
             return 0
+        if op in ("ui-figma-prepare", "ui-figma-finish"):
+            directory = args.directory.resolve()
+            with lock(root, "orca-figma:" + str(directory), wait=True):
+                if op == "ui-figma-prepare":
+                    owner = workspace.local_path(root, args.project, directory=True) if args.project else default_project
+                    cfg = ui_policy.settings(root, owner)
+                    if cfg["design_tool"] != "figma" or not cfg.get("figma_file"):
+                        raise ValueError("해당 프로젝트에 Figma 작업 파일을 등록하세요.")
+                    target = ui_figma.assignment(cfg, args.issue_url, "orca:" + args.run_id)
+                    plan = workspace.read_object(args.plan)
+                    emit(ui_figma.prepare_orca(directory, target, plan.get("figma_flows")))
+                else:
+                    emit(ui_figma.finish_orca(directory))
+            return 0
         if op in ("ui-pen-prepare", "ui-pen-finish"):
             import ui_pen_orca
             directory = args.directory.resolve()
@@ -1663,7 +1696,18 @@ def command_once(args, root, default_project, invoke, settings):
                 owner = default_project
             import visual_external
             visual_external._project_tree(source, owner)
-            mode = args.surface_mode or ui_policy.settings(root, owner)["surface_mode"]
+            cfg = ui_policy.settings(root, owner)
+            mode = args.surface_mode or cfg["surface_mode"]
+            manifest = workspace.read_object(ui_review.local_file(draft, "screens.json"))
+            if (draft / "orca-figma-plan.json").exists() or "figma" in manifest:
+                admission.enter_context(lock(root, "orca-figma:" + str(draft), wait=True))
+                plan = workspace.read_object(ui_review.local_file(draft, "orca-figma-plan.json"))
+                finished = workspace.read_object(ui_review.local_file(draft, "orca-figma-finished.json"))
+                if finished.get("manifest") != ui_review.digest((draft / "screens.json").read_bytes()):
+                    raise ValueError("처음 내보낸 Figma 판이 변경됐습니다. 프레임을 다시 검증하세요.")
+                target = ui_figma.assignment({"figma_file": plan["target"]["file"]}, args.issue_url, run_id)
+                if target != plan["target"] or ui_figma.check(manifest, target) != plan["canvas"]:
+                    raise ValueError("이 이슈에 배정한 Figma 섹션만 등록할 수 있습니다.")
             try:
                 review = ui_review.render(args.directory.resolve(), args.source.resolve(), args.issue_url or "", surface_mode=mode)
             except ValueError:
@@ -1676,6 +1720,9 @@ def command_once(args, root, default_project, invoke, settings):
             if args.approved_revision in registered and review["revision"] != args.approved_revision:
                 review = ui_review.render(args.directory.resolve(), args.source.resolve(), args.issue_url or "",
                                           legacy_revisions={args.approved_revision})
+            if ("figma" not in manifest and cfg["design_tool"] == "figma" and cfg.get("figma_file")
+                    and review["revision"] not in registered):
+                raise ValueError("Figma 설계 결과를 먼저 ui-figma-prepare 및 ui-figma-finish로 준비하세요.")
             source_info = ui_source.inspect(root, owner, args.source.resolve(), db,
                                             {r.get("screen_id") for r in review["state_index"].values()})
             ui_source.check_board(source_info, workspace.read_object(args.directory.resolve() / "screens.json"))

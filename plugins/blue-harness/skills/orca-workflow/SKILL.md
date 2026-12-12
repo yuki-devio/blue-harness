@@ -61,7 +61,15 @@ GitHub 게시 요청은 단독이면 issue-create, 다른 흐름이면 issue-dra
 
 단독 ui-review 요청은 ui_review=true로 시작한다. 구현 전 점검에서 ui_change와 preapproved_rules를 확인한다. 승인된 표현 변경은 workflow visual-baseline --run-id ID --project 경로 --rule-id 규칙 --screen 화면 --file 소스 --check 검사항목으로 기준을 고정한다. 구현 후 QA가 workflow visual-publish로 같은 Run·프로젝트·이슈·작업 트리의 실제 전후 화면을 등록한다. 그 외 UI 변경은 feature·discovery에서 ui-flow를 먼저 수행하고 ui-preview를 실제 작업 소스를 읽는 별도 시안 폴더에 배정한다. ui-ux-review 절차로 생성한 HTML의 경로와 revision을 사용자에게 보여준다. ui-approval에서 실제 사람이 그 판을 승인할 때까지 화면에 의존하는 구현 Dispatch를 보류한다. 수정 의견은 새 시안 Dispatch로 보내고 새 판으로 다시 묻는다. 승인한 경로·revision·상태 ID를 개발·QA Task에 전달한다.
 
-### 독립된 UI 흐름을 한 시안에서 병렬 설계할 때
+### Figma에서 UI 흐름을 배정할 때
+
+코디네이터는 ui-preview의 brief와 ui-ux-review 스킬로 서비스 작업 파일의 이슈 섹션을 재사용한다. 참여 워커 모두 해당 파일에 쓰기 가능한 Figma 원격 MCP 연결이 필요하다. 같은 Run에서 별도 시안 판을 만들 때마다 고유 폴더를 사용한다.
+
+1. 시안 담당자가 기존 화면과 screens.json, 실제 figma 노드 정보, figma_flows JSON을 준비한다. 코디네이터가 `workflow ui-figma-prepare --project <프로젝트> --run-id <Orca ID> --directory <판 폴더> --plan <결과 JSON> --issue-url <URL>`을 실행한다. 이슈 없는 요청에서는 --issue-url을 생략한다. 작업 섹션이 브라우저에 열리고 결과에는 워커별 프레임 링크가 있다.
+2. 독립 흐름별 Task·Dispatch를 배정한다. 각 워커는 지정된 노드만 편집한 뒤 download_assets로 실제 PNG를 판 폴더의 workers/<흐름 ID>/<상태 ID>.png에 저장하고, 같은 폴더의 exports.json에 상태 ID → 실제 Figma 노드 ID를 기록한다. integration이 있으면 독립 작업 종료 후 workers/integration에 같은 절차로 결과를 저장한다.
+3. `workflow ui-figma-finish --directory <판 폴더>`로 모든 내보내기와 크기를 확인한다. 아래의 ui-import·독립 검증·판별 사용자 승인 절차를 따른다. 지정한 파일이 없으면 소스 기반 HTML을 사용하고 해당 서비스 파일의 연결 위치를 안내한다.
+
+### 명시적으로 Pen을 선택한 경우
 
 1. 시안 담당자가 원본 화면을 한 번 확보하고 새 판 폴더에 `screens.json`을 준비한다. 독립적으로 편집할 흐름이 둘 이상이면 반환하는 `pen_flows`에 흐름별 `id`, 할 일 `task`, 담당 상태 ID `states`를 기록한다. 두 흐름이 결합된 최종 상태가 있으면 manifest의 `pen_integration`에 `task`와 `states`로 지정한다. 한 가지 표현 변경이나 단일 흐름은 기존 HTML 시안 절차로 진행한다.
 2. 코디네이터가 `workflow ui-pen-prepare --directory <판 폴더> --plan <설계 결과 JSON>`을 실행한다. 반환된 같은 캔버스의 절대 경로, 해당 워커가 맡은 상태·프레임 ID, 원본 캡처 위치, 스타일 가이드, 고정한 공통 계약을 각 Task에 전달한다. 각 Dispatch는 자기 Claude Code·Codex에서 연결된 Pen MCP로 지정된 프레임 안만 편집하고 실제 작업 결과를 Orca에 반환한다. 코디네이터가 기존 Run에 흐름별 Task를 함께 배정하고 각 시작·완료와 부모 Dispatch를 기록한다. 같은 배정을 로컬 workflow로 다시 시작하지 않는다. 워커가 가져오는 폰트·이미지 등 추가 자료는 판 폴더의 `pen-assets/<흐름 ID>/` 아래 두고 캔버스에서 상대 경로로 참조한다. 배정 전에 Pen 연결을 사용할 수 없으면 담당자가 HTML 경로로 진행한다. 진행 중 연결이 끊어지면 편집본을 보존하고 재연결해 해당 배정을 이어간다.

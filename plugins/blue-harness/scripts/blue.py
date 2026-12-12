@@ -84,7 +84,8 @@ def register_codex(root):
         legacy_body = instructions.partition("\n\n## 기본 평가 기준과 보고 형식")[0]
         legacy = content.replace(json.dumps(instructions, ensure_ascii=False), json.dumps(legacy_body, ensure_ascii=False))
         prior_reviewer = role == "ui-ux-reviewer" and hashlib.sha256(old.encode()).hexdigest() == "e4b67090eacb994a10580fbcf24bf26cb01f828a82af33f48996cf69c878dc35"
-        if old != legacy and not prior_reviewer:
+        prior_ui = role == "ui-ux" and hashlib.sha256(old.encode()).hexdigest() == "b5b0c2bcda736fc0902937d51dcc430b6814b2c4b2228ef384edaceb7f180d3a"
+        if old != legacy and not (prior_reviewer or prior_ui):
             raise ValueError(f"기존 에이전트와 충돌합니다: {target}")
         upgrades[target] = (old, content)
     directory.mkdir(parents=True, exist_ok=True)
