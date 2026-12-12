@@ -1,5 +1,6 @@
 """워크플로우의 단계를 실행하고 진행 상태를 저장해 중단된 작업을 재개한다."""
 import argparse
+from contextvars import ContextVar
 from contextlib import contextmanager, ExitStack
 import fcntl
 import hashlib
@@ -29,6 +30,8 @@ import parallel_work
 import work_scope
 import style_guide
 import ui_review
+
+RUN_GUARD = ContextVar("run_guard", default=None)
 
 PLUGIN = Path(__file__).resolve().parents[1]
 DEFINITIONS = PLUGIN / "workflows"
@@ -72,6 +75,23 @@ def arguments(commands):
     external.add_argument("--approved-revision")
     external.add_argument("--validation-file", type=Path, help="독립 검증 워커의 결과 JSON")
     archive.add_argument("--issue", default="", help="번호, OWNER/REPO#번호 또는 이슈 URL")
+    for name, help_text in (("issue-context", "담당 이슈의 기존 실행·작업 위치·재개 조건 조회"),
+                            ("continue-issue", "담당 이슈의 기존 실행에 연결하거나 중단된 로컬 단계 재개")):
+        follow = actions.add_parser(name, help=help_text)
+        follow.add_argument("issue_url")
+        follow.add_argument("--run-id", help="같은 이슈에 여러 실행이 있을 때 선택할 ID")
+    feedback = actions.add_parser("feedback", help="실행에 사용자 피드백 또는 워커의 검증된 개선 제안 연결")
+    feedback.add_argument("id")
+    feedback.add_argument("--project", help="해당 피드백을 적용할 워크스페이스 프로젝트")
+    feedback.add_argument("--role", required=True, choices=rules.ROLES)
+    feedback.add_argument("--note", required=True)
+    feedback.add_argument("--source", choices=["user", "worker"], default="user")
+    feedback.add_argument("--feedback-id", help="원인·예방 검사를 연결할 기존 관찰 ID")
+    feedback.add_argument("--worker", help="보고한 워커 또는 Orca Dispatch ID")
+    for field in ("cause", "evidence", "prevention"):
+        feedback.add_argument("--" + field)
+    retro = actions.add_parser("retrospective", help="실행의 피드백·근거·예방 검사를 HTML로 조회")
+    retro.add_argument("id")
     lesson = actions.add_parser("knowledge", help="프로젝트별 안티패턴 조회 및 검증된 교훈 채택")
     lesson.add_argument("knowledge_action", metavar="list|accept|dismiss", choices=["list", "accept", "dismiss"])
     lesson.add_argument("key", nargs="?")
@@ -114,6 +134,8 @@ def arguments(commands):
     announce.add_argument("--worker-directory", help="확인된 Orca 워커의 실제 작업 폴더")
     announce.add_argument("--message", help="워커가 보고한 현재 작업 또는 결과 요약")
     announce.add_argument("--role", choices=work_scope.ROLES, help="구현 Dispatch의 담당 역할")
+    announce.add_argument("--project", help="회고를 저장할 워크스페이스 상대 프로젝트")
+    announce.add_argument("--result-file", type=Path, help="회고를 포함한 해당 Dispatch의 JSON 결과")
     announce.add_argument("--trace-file", type=Path, help="이번 검증 Dispatch의 실제 Codex JSONL 또는 Claude stream-json 기록")
     announce.add_argument("--parent-dispatch", help="이 배정을 유발한 실제 상위 Dispatch ID")
     announce.add_argument("--policy-decision", help="이 워커에 실제 전달한 승인된 정책")
@@ -125,6 +147,8 @@ def arguments(commands):
     coordinator.add_argument("--issue-url", help="이 Run이 담당하는 GitHub 이슈 URL")
     start = actions.add_parser("start")
     start.add_argument("name", choices=["auto", *NAMES])
+    start.add_argument("--separate-run", action="store_true", help="사용자가 별도 범위를 지정한 신규 작업")
+    coordinator.add_argument("--separate-run", action="store_true", help="사용자가 별도 범위를 지정한 신규 Orca Run")
     start.add_argument("--host", choices=["claude", "codex"])
     start.add_argument("--role", action="append", choices=[*work_scope.ROLES, "all"], help="이번 실행의 담당 역할. 여러 번 지정 가능, all은 전체 담당")
     start.add_argument("--regression", action="store_true", help="구현 전 기준 실행과 QA 재검사를 같은 조건으로 대조")
@@ -189,6 +213,19 @@ def database(root):
         CREATE TABLE IF NOT EXISTS lessons (
             id TEXT PRIMARY KEY, project TEXT NOT NULL, run TEXT NOT NULL, worker TEXT NOT NULL,
             symptom TEXT NOT NULL, data TEXT NOT NULL, status TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS feedback (id TEXT PRIMARY KEY, project TEXT NOT NULL, run TEXT NOT NULL,
+            role TEXT NOT NULL, source TEXT NOT NULL, worker TEXT NOT NULL, note TEXT NOT NULL, dismissed INTEGER NOT NULL DEFAULT 0);
+        CREATE INDEX IF NOT EXISTS feedback_project ON feedback(project,role);
+        CREATE INDEX IF NOT EXISTS feedback_run ON feedback(run);
+        CREATE TABLE IF NOT EXISTS lesson_occurrences (lesson TEXT NOT NULL, run TEXT NOT NULL, worker TEXT NOT NULL,
+            evidence TEXT NOT NULL, feedback TEXT NOT NULL, PRIMARY KEY(lesson,run,worker,evidence,feedback));
+        CREATE TABLE IF NOT EXISTS lesson_checks (lesson TEXT, run TEXT, worker TEXT, role TEXT, outcome TEXT,
+            evidence TEXT, PRIMARY KEY(lesson,run,worker));
+        CREATE TABLE IF NOT EXISTS orca_lesson_handoffs (run TEXT, worker TEXT, project TEXT, ids TEXT,
+            PRIMARY KEY(run,worker));
+        CREATE INDEX IF NOT EXISTS lesson_checks_run ON lesson_checks(run);
+        CREATE INDEX IF NOT EXISTS occurrence_run ON lesson_occurrences(run);
+        CREATE INDEX IF NOT EXISTS occurrence_feedback ON lesson_occurrences(feedback);
         CREATE INDEX IF NOT EXISTS lessons_project ON lessons(project,status);
         CREATE TABLE IF NOT EXISTS issue_links (
             origin TEXT NOT NULL, relation TEXT NOT NULL, target TEXT NOT NULL,
@@ -264,9 +301,10 @@ def record(db, root, run, message, worker_result=False):
         message = workers.message(worker, message, run.get("reason") or "")
     line = activity.line_for(run["id"], run["workflow"], message)
     with db:
-        latest = (run.get("history") or [{}])[-1]
-        if worker_result and latest.get("antipatterns"):
-            knowledge.save(db, latest["project"], run["id"], latest["worker"], latest["antipatterns"])
+        if run["state"] in {"completed", "cancelled"}:
+            doc = knowledge.retrospective(db, run["id"])
+            if doc:
+                run["retrospective"] = doc
         if run.get("work_issue"):
             store_run_issue(db, run["id"], run["work_issue"], "assigned")
         elif run.get("issue"):
@@ -299,7 +337,18 @@ def lock(root, key, *, shared=False, wait=False):
             fcntl.flock(file, mode if wait else mode | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValueError("이미 해당 실행 또는 프로젝트에서 워크플로우를 실행 중입니다.")
-        yield
+        yield file
+
+
+@contextmanager
+def run_guard(root, run_id):
+    # Keep ownership while the dispatched serial CLI is alive, even if the coordinator dies.
+    with lock(root, "run:" + run_id) as guard:
+        token = RUN_GUARD.set(guard.fileno())
+        try:
+            yield
+        finally:
+            RUN_GUARD.reset(token)
 
 
 def observed(db, root, run_id):
@@ -336,6 +385,8 @@ def summary(run, root):
     path = activity.document_path(workspace.state_dir(root) / "runtime", run["id"])
     if path.is_file():
         result["journal_path"] = str(path)
+    if run.get("retrospective"):
+        result["retrospective_path"] = str(reports.file_path(workspace.state_dir(root) / "runtime/reports", run["retrospective"]))
     if run.get("implementation_roles"):
         result["implementation_roles"] = run["implementation_roles"]
     if run.get("health_notice"):
@@ -353,6 +404,68 @@ def summary(run, root):
     if run.get("issue"):
         result["issue"] = run["issue"]
     return result
+
+
+def issue_context(db, root, url, selected=None):
+    repo, number = issues.issue_key(url).rsplit("#", 1)
+    matches = list(db.execute("""SELECT run FROM run_issues
+        WHERE repository=? COLLATE NOCASE AND number=? AND source='assigned' ORDER BY rowid DESC""", (repo, int(number))))
+    # Snapshots created before the issue index may still contain an authoritative assignment.
+    for key, data in db.execute("SELECT id,data FROM runs WHERE id NOT IN (SELECT run FROM run_issues)"):
+        if (json.loads(data).get("work_issue") or "").rstrip("/").casefold() == url.rstrip("/").casefold():
+            matches.append((key,))
+    active, finished = [], []
+    for (key,) in matches:
+        if selected and selected != key:
+            continue
+        if key.startswith("orca:"):
+            last = db.execute("SELECT message FROM events WHERE run=? AND instr(message,?)>0 ORDER BY seq DESC LIMIT 1",
+                              (key, " | "+activity.COORDINATOR)).fetchone()
+            event = json.loads(last[0].partition(" | ")[2][len(activity.COORDINATOR):]) if last else {}
+            entry = dict(id=key, coordinator="orca", state=event.get("state", "unknown"), task=event.get("task"),
+                         next_action="bind_orca", orca_run=key[5:])
+            last_worker = db.execute("SELECT message FROM events WHERE run=? AND instr(message,?)>0 ORDER BY seq DESC LIMIT 1",
+                                     (key, " | "+workers.PREFIX)).fetchone()
+            if last_worker:
+                info = json.loads(last_worker[0].partition(" | ")[2][len(workers.PREFIX):])
+                entry["current"] = {k:info[k] for k in ("step","worker","state","detail","location") if k in info}
+        else:
+            run = observed(db, root, key)
+            entry = summary(run, root)
+            stage = run.get("current") or {}
+            history = run["history"]
+            last = next((h for h in reversed(history) if h.get("worker")), {})
+            entry.update(coordinator="blue-harness", project=run["project"], task=run["task"].splitlines()[0][:200] if run["task"] else "",
+                         last_result={k:last[k] for k in ("step","status","document") if k in last},
+                         stage=stage.get("step"), location=run.get("checkpoint_location"), requested_roles=run.get("requested_roles", []))
+            state = run["state"]
+            if activity.approval_prompt(run):
+                entry.update(next_action="answer_question", approval_request=activity.approval_prompt(run),
+                             request_id=run.get("request_id"))
+                if run.get("question_shown") == "terminal":
+                    try:
+                        with lock(root, "run:" + key):
+                            pass
+                    except ValueError:
+                        entry["next_action"] = "answer_in_terminal"
+                if stage.get("step") == "ui-approval" and run.get("ui_preview"):
+                    entry["preview_url"] = Path(run["ui_preview"]["path"]).as_uri()
+            elif state == "interrupted" or (state == "failed" and run.get("reason") == "실행 중단"):
+                entry["next_action"] = "resume_checkpoint"
+            else:
+                entry["next_action"] = "watch" if state in {"running","ready"} else "resolve_blocker"
+        path = activity.document_path(workspace.state_dir(root) / "runtime", key)
+        if path.is_file():
+            entry["journal_path"] = str(path)
+        if entry["state"] in {"completed","cancelled"}:
+            entry["next_action"] = "view_history"
+            finished.append(entry)
+        else:
+            active.append(entry)
+    if selected and not (active or finished):
+        raise ValueError("이 실행은 해당 GitHub 이슈의 담당 실행이 아닙니다.")
+    return dict(issue=repo+"#"+number, active=active, completed=finished,
+                next_action="choose_run" if len(active)>1 else active[0]["next_action"] if active else "new_run")
 
 
 def watch(db, root, run_id, worker=None):
@@ -443,6 +556,8 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
     profile = workspace.profile(root, owner)
     context = dict(task=run["task"], step=step["task"], project=handoff.profile(profile, role), topic=run["topic"],
                    policy=policy, workspace=str(root), working_directory=str(folder), prior=handoff.prior(run["history"], step["id"], role))
+    if run.get("continuation") and run["continuation"]["step"] == step["id"]:
+        context["continuation"] = run["continuation"]
     if run.get("implementation_roles"):
         context["assigned_roles"] = run["implementation_roles"]
     if step.get("role_scope"):
@@ -488,11 +603,7 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
             k: approved[k] for k in ("path", "version", "revision", "states", "reviewer") if k in approved}
         if step["id"] != "ui-sync" and approved.get("validation"):
             context["approved_ui"]["validation"] = {"guide_revision": approved["validation"]["guide_revision"]}
-    lessons = knowledge.confirmed(db, owner.relative_to(root).as_posix())
-    if lessons:
-        context["verified_antipatterns"] = handoff.lessons_for_task(lessons, run["task"], context["prior"])
-        if len(lessons) > len(context["verified_antipatterns"]):
-            context["knowledge_project"] = owner.relative_to(root).as_posix()
+    context.update(knowledge.context(db, owner.relative_to(root).as_posix(), role, run["task"], context["prior"], run["id"]))
     if run.get("implementation_plan") and run["workflow"] in {"implementation", "bug-fix"}:
         context["implementation_plan"] = run["implementation_plan"]
     if run.get("applied_policies"):
@@ -524,9 +635,7 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
         output += " 파일이 이미 승인 시안과 완전히 일치하면 unchanged_evidence에 실제 파일을 대조한 근거를 기록한다."
     if step["id"] == "implementation-plan":
         output += ' ok이면 plan에 순서대로 {"task":"구현 단위","verify":"완료 확인 방법"} 객체 배열을 넣는다.'
-    if role in {"bug-analysis", "reviewer", "qa"}:
-        output += (' 재현·검증한 반복 가능 결함은 antipatterns 배열에 symptom, cause, evidence, prevention 문자열로 '
-                   '제안한다. 불확실한 가설과 제품 정책, 비밀값을 넣지 않는다.')
+    output += knowledge.PROMPT
     output += rules.prompt(project_rules)
     if "issue_format" in context:
         output += ' ok 결과에 fields 객체를 포함한다. issue_format의 모든 {{이름}}에 대응하는 문자열을 작성한다.'
@@ -578,8 +687,10 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
         trace["issue_url"] = run["work_issue"]
     if run.get("parallel") and step["id"] == "ui-preview":
         trace["routed_by"] = run["parallel"].get("designed_by")
+    location = workers.location(folder)
+    run["checkpoint_location"] = location
     record(db, root, run, workers.message(worker, "오케스트레이터 배정", step["task"],
-                                         location=workers.location(folder), explain=True, **trace))
+                                         location=location, explain=True, **trace))
     observer = dict(root=str(root), run=run["id"], source=run["workflow"], worker=worker)
     if comparing:
         observer["compare_outputs"] = True
@@ -642,6 +753,8 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
         run["history"].append(dict(step=step["id"], status="incomplete_report", summary=result["summary"],
                                    report=result.get("report"), project_rules=project_rules, reason=str(error)))
         raise
+    with db:
+        knowledge.record_checks(db, run["id"], worker["worker"], role, context, result)
     result.pop("project_rules", None)
     if project_rules:
         result["project_rules"] = project_rules
@@ -715,7 +828,9 @@ def dispatch_roles(db, root, run, settings, roles):
         if role not in batch["jobs"]:
             runtime = provider(root, owner, role, run["host"], False, settings)
             project_rules = rules.resolve(owner, role, "implement-step", run["workflow"], "implement")
-            key = parallel_work.prepare(root, run, source, role, runtime, project_rules)
+            project = owner.relative_to(root).as_posix()
+            memory = knowledge.context(db, project, role, batch["tasks"][role]["task"], run=run["id"])
+            key = parallel_work.prepare(root, run, source, role, runtime, project_rules, project, memory)
             batch["jobs"][role] = key
             record(db, root, run, activity.AGENTS[role] + " 작업 사본 준비 · " + key)
         parallel_work.launch(root, run["id"], batch["jobs"][role])
@@ -843,6 +958,24 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                 item["validation"] = result["validation"]
                 run["ui_preview"].update(status="검토 대기" if status == "ok" else "검증 수정 요청",
                                          validation=result["validation"], reviewer=run["current"]["worker"])
+            role = step["agent"]
+            project = destination(root, run)[0].relative_to(root).as_posix()
+            worker = run["current"].get("worker")
+            if worker:
+                with db:
+                    if status == "rework":
+                        target = next((s.get("agent") for s in run["steps"] if s["id"] == step.get("retry")), role)
+                        if target == "developer" and len(run.get("implementation_roles", [])) == 1:
+                            target = run["implementation_roles"][0]
+                        findings = (result.get("validation") or {}).get("findings", [])
+                        note = "\n".join(f"{v['state']} · {v['problem']} → {v['fix']}" for v in findings)
+                        knowledge.observe(db, project, run["id"], target, "rework", worker,
+                                          note or result.get("reason") or detail)
+                    if result.get("antipatterns"):
+                        item["antipatterns"] = knowledge.proposals(result["antipatterns"])
+                        item["project"] = project
+                        knowledge.save(db, project, run["id"], worker, item["antipatterns"],
+                                       None if role in {"reviewer","qa","bug-analysis"} else role)
             if result.get("decision_kind") == "ui" and status == "decision" and step["agent"] in {*work_scope.ROLES, "developer", "reviewer", "qa"} and any(s["id"] == "ui-preview" for s in run["steps"]):
                 run["history"].append(item)
                 parallel_work.discard(root, run)
@@ -851,9 +984,6 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                 run["cursor"] = next(i for i, s in enumerate(run["steps"]) if s["id"] == "ui-preview")
                 record(db, root, run, "화면 변경 발견 · 시안 검토로 이동", worker_result=True)
                 continue
-            if step["agent"] in {"bug-analysis", "reviewer", "qa"} and result.get("antipatterns"):
-                item["antipatterns"] = knowledge.proposals(result["antipatterns"])
-                item["project"] = destination(root, run)[0].relative_to(root).as_posix()
             if step["id"] == "implementation-plan" and status == "ok":
                 plan = result.get("plan")
                 if not isinstance(plan, list) or not plan or not all(isinstance(v, dict) and all(
@@ -995,12 +1125,18 @@ def command_once(args, root, default_project, invoke, settings):
                 brief["procedure"] += "\n" + rules.prompt(project_rules)
         if brief.get("agent") in {"ui-ux", "ui-ux-reviewer"}:
             brief["style_guide"] = style_guide.context(root, owner)
+        if step.get("agent"):
+            brief.update(knowledge.existing_context(root, owner, step["agent"], step["task"]))
         brief["working_directory"] = str(owner)
         brief["common_instructions"] = (PLUGIN / "AGENTS.md").read_text(encoding="utf-8")
         emit(brief)
         return 0
     db = database(root)
+    admission = ExitStack()
     try:
+        if op == "issue-context":
+            emit(issue_context(db, root, args.issue_url, args.run_id))
+            return 0
         if op == "health":
             if args.mode == "check":
                 health.check(db, root, root, full=True)
@@ -1096,6 +1232,44 @@ def command_once(args, root, default_project, invoke, settings):
                            (run_id,version,version,str(target.relative_to(archive)),status))
             emit(dict(run=run_id, revision=version, path=str(target)))
             return 0
+        if op in {"feedback", "retrospective"}:
+            check_local_worker()
+            local = db.execute("SELECT data FROM runs WHERE id=?", (args.id,)).fetchone()
+            if not local and not db.execute("SELECT 1 FROM events WHERE run=?", (args.id,)).fetchone():
+                raise ValueError("기록된 실행 ID가 필요합니다.")
+            with db:
+                if op == "feedback":
+                    if not local and not args.project:
+                        raise ValueError("외부 실행은 --project로 소유 프로젝트를 지정하세요.")
+                    default = json.loads(local[0])["project"] if local else "."
+                    project = workspace.local_path(root, args.project or default, directory=True).relative_to(root).as_posix()
+                    fields = [args.cause, args.evidence, args.prevention]
+                    if any(v is not None for v in fields) and not all(v and v.strip() for v in fields):
+                        raise ValueError("교훈 후보에는 cause, evidence, prevention을 함께 입력하세요.")
+                    worker = args.worker or args.source
+                    if args.feedback_id:
+                        if not all(fields) or not db.execute(
+                            "SELECT 1 FROM feedback WHERE id=? AND project=? AND role=?",
+                            (args.feedback_id, project, args.role)).fetchone():
+                            raise ValueError("기존 관찰과 동일한 프로젝트·역할 및 검증한 교훈이 필요합니다.")
+                        key = args.feedback_id
+                    else:
+                        key = knowledge.observe(db, project, args.id, args.role, args.source, worker, args.note)
+                    if all(fields):
+                        knowledge.save(db, project, args.id, worker, [dict(symptom=args.note.strip(), cause=args.cause.strip(),
+                            evidence=args.evidence.strip(), prevention=args.prevention.strip(), role=args.role, feedback_id=key)])
+                doc = knowledge.retrospective(db, args.id)
+                if local and doc:
+                    original = json.loads(local[0])
+                    if original["state"] in {"completed", "cancelled"} and original.get("retrospective") != doc:
+                        original["retrospective"] = doc
+                        db.execute("UPDATE runs SET data=? WHERE id=? AND data=?",
+                                   (json.dumps(original, ensure_ascii=False), args.id, local[0]))
+            if local and doc:
+                activity.refresh_document(db, root, args.id)
+            emit(dict(run=args.id, path=str(reports.file_path(reports.directory(db), doc)) if doc else None,
+                      feedback_id=key if op == "feedback" else None))
+            return 0
         if op == "knowledge":
             project = workspace.local_path(root, args.project, directory=True) if args.project else default_project
             key = project.relative_to(root).as_posix()
@@ -1104,8 +1278,10 @@ def command_once(args, root, default_project, invoke, settings):
                 with db:
                     changed = db.execute("UPDATE lessons SET status=? WHERE id=? AND project=?",
                                          ("accepted" if args.knowledge_action == "accept" else "dismissed", args.key, key))
+                    if not changed.rowcount and args.knowledge_action == "dismiss":
+                        changed = db.execute("UPDATE feedback SET dismissed=1 WHERE id=? AND project=?", (args.key, key))
                     if not changed.rowcount:
-                        raise ValueError("이 프로젝트에 등록된 안티패턴 ID가 필요합니다.")
+                        raise ValueError("이 프로젝트의 교훈 후보 ID가 필요합니다. 원인과 증거가 없는 피드백은 채택할 수 없습니다.")
             emit([dict(id=i, run=r, worker=w, status=t, **json.loads(v)) for i,r,w,t,v in db.execute(
                 "SELECT id,run,worker,status,data FROM lessons WHERE project=? ORDER BY rowid DESC", (key,))])
             return 0
@@ -1177,6 +1353,13 @@ def command_once(args, root, default_project, invoke, settings):
             if not args.id.strip() or not args.task.strip():
                 raise ValueError("확인한 Run ID와 요청을 지정하세요.")
             run_id = "orca:" + args.id
+            if args.event == "started" and args.issue_url:
+                admission.enter_context(lock(root, "issue:"+issues.issue_key(args.issue_url), wait=True))
+                found = issue_context(db, root, args.issue_url)
+                if (found["active"] and not args.separate_run
+                        and all(v["id"] != run_id for v in found["active"])):
+                    emit(dict(found, message="이 이슈의 기존 실행을 이어서 사용하세요."))
+                    return 0
             if args.event == "completed" and db.execute(
                     "SELECT 1 FROM orca_checks WHERE run=? AND verified IS NULL", (run_id,)).fetchone():
                 raise ValueError("실제 기준 검사와 동일 조건의 QA 통과 보고서가 필요합니다.")
@@ -1184,6 +1367,8 @@ def command_once(args, root, default_project, invoke, settings):
             with db:
                 if args.issue_url:
                     store_run_issue(db, run_id, args.issue_url, "assigned")
+                if args.event == "completed":
+                    knowledge.retrospective(db, run_id)
                 activity.external_event(db, run_id, "Orca", message)
             activity.refresh_document(db, root, run_id)
             return 0
@@ -1251,6 +1436,27 @@ def command_once(args, root, default_project, invoke, settings):
                                    (doc if args.event == "completed" else None, run_id))
                     extra["document"] = doc
                     message = workers.message(worker, state, detail, **extra)
+                if args.result_file and not args.project:
+                    raise ValueError("외부 워커 결과의 소유 --project가 필요합니다.")
+                if args.project:
+                    owner = workspace.local_path(root, args.project, directory=True)
+                    project = owner.relative_to(root).as_posix()
+                    if args.event == "started":
+                        memory = knowledge.context(db, project, step["agent"], step["task"])
+                        ids = [v["id"] for v in memory.get("verified_antipatterns", [])]
+                        db.execute("INSERT OR IGNORE INTO orca_lesson_handoffs VALUES(?,?,?,?)",
+                                   (run_id, args.dispatch, project, json.dumps(ids)))
+                    if args.event == "auto_rework":
+                        target = next((s["agent"] for s in defined if s["id"] == step.get("retry")), step["agent"])
+                        knowledge.observe(db, project, run_id, target, "rework", args.dispatch, args.message)
+                    if args.result_file:
+                        result = read_result(args.result_file.read_text(encoding="utf-8"))
+                        delivery = db.execute("SELECT ids FROM orca_lesson_handoffs WHERE run=? AND worker=? AND project=?",
+                                              (run_id, args.dispatch, project)).fetchone()
+                        memory = {"verified_antipatterns":[{"id": k} for k in json.loads(delivery[0])]} if delivery else {}
+                        knowledge.record_checks(db, run_id, args.dispatch, step["agent"], memory, result)
+                        knowledge.save(db, project, run_id, args.dispatch, knowledge.proposals(result.get("antipatterns")),
+                                       step["agent"])
                 activity.external_event(db, run_id, args.name, message)
             activity.refresh_document(db, root, run_id)
             if sys.platform == "darwin" and notifications(db):
@@ -1292,6 +1498,49 @@ def command_once(args, root, default_project, invoke, settings):
                     record(db, root, run, "실행 취소")
                 emit(summary(run, root))
             return 0
+        continuing = None
+        if op == "resume" and args.issue_url:
+            admission.enter_context(lock(root, "issue:"+issues.issue_key(args.issue_url), wait=True))
+            prior = load(db, args.id)
+            if not prior.get("work_issue"):
+                found = issue_context(db, root, args.issue_url)
+                if any(v["id"] != args.id for v in found["active"]):
+                    emit(dict(found, message="다른 실행이 이 이슈를 담당하고 있습니다. 기존 실행을 확인하세요."))
+                    return 0
+        if op in {"start", "continue-issue"} and args.issue_url:
+            check_local_worker()
+            admission.enter_context(lock(root, "issue:"+issues.issue_key(args.issue_url), wait=True))
+            found = issue_context(db, root, args.issue_url, getattr(args, "run_id", None))
+            if found["active"] and not getattr(args, "separate_run", False):
+                print("기존에 작업하던 이슈가 있습니다 · " + found["issue"], file=sys.stderr, flush=True)
+                existing = found["active"][0]
+                scope_changed = op == "start" and (
+                    (args.project is not None and existing.get("project", args.project) != args.project)
+                    or (args.role and set(args.role) != set(existing.get("requested_roles") or existing.get("implementation_roles", [])))
+                    or (args.name != "auto" and existing.get("workflow", args.name) != args.name))
+                if len(found["active"]) > 1 or scope_changed:
+                    emit(dict(found, next_action="choose_run", message="기존 범위를 확인하고 이어갈 실행 ID를 선택하세요."))
+                    return 0
+                if existing["next_action"] not in {"resume_checkpoint","answer_question"}:
+                    emit(dict(existing, existing_issue=True, issue=found["issue"]))
+                    return 0
+                if existing["next_action"] == "answer_question" and not (sys.stdin.isatty() and sys.stderr.isatty()):
+                    emit(dict(existing, existing_issue=True, waiting_for="question_delivery"))
+                    return 0
+                continuing = existing
+                op = "continue-issue"
+            elif op == "continue-issue":
+                emit(found)
+                return 0
+            elif found["completed"]:
+                print("이 이슈의 이전 종료 기록 · " + found["completed"][0]["id"], file=sys.stderr)
+                previous = found["completed"][0]
+                if not args.separate_run and previous["state"] == "completed" and previous["coordinator"] == "blue-harness":
+                    prior = load(db, previous["id"])
+                    if args.task == prior["task"] and args.name in {prior["workflow"], "auto"} and (
+                            not args.project or args.project == prior["project"]) and not args.role:
+                        emit(dict(previous, existing_issue=True))
+                        return 0
         if op == "start":
             project = args.project if args.project is not None else default_project.relative_to(root).as_posix()
             workspace.local_path(root, project, directory=True)
@@ -1325,9 +1574,27 @@ def command_once(args, root, default_project, invoke, settings):
                 run["steps"].extend(steps("issue-create"))
             run_id = run["id"]
         else:
-            run_id = args.id
+            run_id = continuing["id"] if continuing else args.id
         check_local_worker()
-        with lock(root, "run:" + run_id):
+        with run_guard(root, run_id):
+            if continuing:
+                run = load(db, run_id)
+                if (run["state"] not in {"running", "ready", "interrupted", "waiting"}
+                        and not (run["state"] == "failed" and run.get("reason") == "실행 중단")):
+                    emit(summary(run, root))
+                    return 0
+                if run.get("directory") and not Path(run["directory"]).is_dir():
+                    raise ValueError("기존 작업 폴더를 복구한 후 같은 실행을 재개하세요: " + run["directory"])
+                location = run.get("checkpoint_location") or {}
+                if location.get("branch") and workers.location(location["directory"]).get("branch") != location["branch"]:
+                    raise ValueError("기존 실행의 작업 브랜치를 먼저 확인하세요: " + location["branch"])
+                if run["state"] != "waiting":
+                    if getattr(args, "task", None) and args.task != run["task"]:
+                        run["history"].append(dict(step=continuing["stage"], status="user", summary=args.task, approved=False))
+                    run["continuation"] = dict(step=(run.get("current") or {}).get("step"), previous=run.get("current"),
+                                               instruction="현재 작업 트리의 diff·미추적 파일·선행 결과를 확인하고 남은 작업만 수행한다.")
+                    run.update(state="ready", reason="")
+
             if op == "resume":
                 run = load(db, run_id)
                 if run["state"] in {"completed", "cancelled"}:
@@ -1391,6 +1658,9 @@ def command_once(args, root, default_project, invoke, settings):
                     topic = args.topic or (run.get("pending_policy") or {}).get("topic") or run["topic"]
                     begin_policy_change(root, run, topic, args.answer)
                 elif revising:
+                    project = destination(root, run)[0].relative_to(root).as_posix()
+                    knowledge.observe(db, project, run["id"], "ui-ux", "user",
+                                      run["ui_preview"]["version"], args.answer)
                     prior_batch = parallel_work.discard(root, run)
                     run["ui_reworks"] = 0
                     run["ui_preview"]["status"] = "수정 요청"
@@ -1407,14 +1677,19 @@ def command_once(args, root, default_project, invoke, settings):
                 run.pop("question_shown", None)
                 run.pop("request_id", None)
                 run.update(state="ready", reason="", approval=False)
-            transition = "오케스트레이터 시작" if op == "start" else "오케스트레이터 재개 · " + args.answer
+            transition = ("기존 이슈 작업 이어서 진행 · " + found["issue"] if continuing else
+                          "오케스트레이터 시작" if op == "start" else "오케스트레이터 재개 · " + args.answer)
             if op == "resume" and needs_approval and not revising:
                 transition = "오케스트레이터 재개 · 사용자 승인 반영 · " + args.answer
             if op == "resume" and policy_change:
                 transition = f"사용자 정책 결정 승인 · {run['topic']} · {args.answer} → 정책 변경 흐름 시작"
             record(db, root, run, transition)
-            drive(db, root, run, invoke, settings, getattr(args, "retry_unconfirmed", False))
+            admission.close()
+            if not (continuing and run["state"] == "waiting"):
+                drive(db, root, run, invoke, settings, getattr(args, "retry_unconfirmed", False))
             result = summary(run, root)
+            if continuing:
+                result.update(existing_issue=True, resumed_from=continuing["stage"])
             question = activity.approval_prompt(run)
             if question:
                 result.update(approval_request=question, request_id=run.get("request_id"),
@@ -1469,4 +1744,5 @@ def command_once(args, root, default_project, invoke, settings):
                 print(f"\n[질문 전달 대기 · {run_id}] {question}\n호스트 세션에서 실제 질문을 표시한 뒤 question-shown으로 기록하고 답변을 기다리세요.", file=sys.stderr, flush=True)
             return 1 if run["state"] == "failed" else 0
     finally:
+        admission.close()
         db.close()

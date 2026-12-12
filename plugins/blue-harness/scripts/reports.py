@@ -7,7 +7,10 @@ import re
 import tempfile
 
 FIELDS = ("report", "evidence", "comparison", "validation")
-LABELS = {"summary": "단계 요약", "evidence": "실행 근거", "report": "상세 보고",
+LABELS = {"feedback": "관찰·수정 의견", "lessons": "재발 방지 후보", "lesson_checks": "예방 검사 적용 결과",
+          "symptom": "문제", "cause": "원인", "prevention": "예방 검사", "note": "관찰 내용", "role": "적용 역할",
+          "source": "출처", "outcome": "판정", "observed_evidence": "이번 발생의 근거",
+          "summary": "단계 요약", "evidence": "실행 근거", "report": "상세 보고",
           "comparison": "수정 전후 검증", "validation": "화면 검증", "before": "수정 전",
           "after": "현재", "input": "입력·사전 상태", "expected": "기대값", "actual": "관찰값",
           "command": "검사 명령", "environment": "환경", "exit": "종료 코드", "time": "관찰 시각",

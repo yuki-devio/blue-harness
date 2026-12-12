@@ -43,6 +43,7 @@ WORKFLOWS = {
     "regression-test": "회귀 비교", "investigation": "원인 조사", "bug-fix": "버그 수정", "decision-resolution": "사용자 결정 반영", "recovery": "중단 작업 복구",
 }
 STEPS = {
+    "retrospective": "에이전트 회고",
     "implement-backend": "백엔드 구현", "implement-frontend": "웹 프론트엔드 구현", "implement-app": "앱 구현",
     "triage": "담당 작업 범위 분류", "audit": "지침·컨텍스트 점검",
     "ui-design-review": "시안 독립 검증", "ui-preview": "실제 화면·시안 비교", "ui-approval": "화면 시안 승인", "ui-sync-choice": "팀 시안 반영 선택", "ui-sync": "팀 시안 원본 갱신",
@@ -449,6 +450,8 @@ def write_journal(run_id, run, events, stream, compact):
                         write(f"- {ref['service']} · {ref['observation']} · {ref['source']}")
                     for issue in report["findings"]:
                         write(f"- {issue['state']} · {issue['problem']} → {issue['fix']}")
+        if run.get("retrospective"):
+            write(f"\n[에이전트 회고 보고서](../reports/{run['retrospective']}.html)")
         if run.get("implementation_plan"):
             write("\n## 로컬 구현 계획")
             for n, step in enumerate(run["implementation_plan"], 1):

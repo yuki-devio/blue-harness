@@ -13,6 +13,7 @@ import time
 from uuid import uuid4
 
 import activity
+import knowledge
 import rules
 import ui_review
 import workers
@@ -79,7 +80,7 @@ def job_folder(root, run, key):
     return folder
 
 
-def prepare(root, run, source, role, runtime, project_rules):
+def prepare(root, run, source, role, runtime, project_rules, project, memory):
     batch = run["parallel"]
     task = batch["tasks"][role]
     key = uuid4().hex[:16]
@@ -100,6 +101,7 @@ def prepare(root, run, source, role, runtime, project_rules):
                    source_directory=str(source), working_directory=str(draft), project_rules=project_rules,
                    work_issue=run.get("work_issue"), policy=run.get("applied_policies", []),
                    implementation_plan=run.get("implementation_plan", []))
+    context.update(memory)
     context["assigned_roles"] = run.get("implementation_roles", [])
     if role != "backend" and run.get("flags", {}).get("ui_review"):
         approved = run.get("approved_ui")
@@ -107,7 +109,7 @@ def prepare(root, run, source, role, runtime, project_rules):
             raise ValueError("화면 승인 전 클라이언트 워커를 시작할 수 없습니다.")
         ui_review.verify_board(approved)
         context["approved_ui"] = {k:approved[k] for k in ("path","revision","states")}
-    save(folder / "job.json", dict(worker=worker, context=context, before=before, workflow=run["workflow"],
+    save(folder / "job.json", dict(worker=worker, context=context, before=before, workflow=run["workflow"], project=project,
                                   designed_by=batch.get("designed_by")))
     return key
 
@@ -198,7 +200,7 @@ def work(root, run_id, key):
             prompt = (text + "\n담당 파일 사본만 편집한다. 원본 프로젝트는 읽기 전용 참조다. 승인된 API 계약·담당 범위가 바뀌면 decision으로 중단한다. "
                       "source_directory의 관련 AGENTS.md·CLAUDE.md 및 중첩 지침을 확인한다. 제품 원본에 직접 쓰거나 커밋·게시하지 않는다. 전체 프로젝트 테스트는 합류 후 QA가 수행한다. "
                       "JSON 객체로 status(ok/decision/blocked), summary, 필요한 question·reason·report를 반환한다.\n"
-                      + json.dumps(context, ensure_ascii=False))
+                      + knowledge.PROMPT + "\n" + json.dumps(context, ensure_ascii=False))
             response = blue.run_cli(worker["runtime"], folder/"work", prompt, writable=True, capture=True,
                                     observer=dict(root=str(root), run=run_id, source=job["workflow"], worker=worker),
                                     cancel_file=folder / "cancelled")
@@ -211,6 +213,12 @@ def work(root, run_id, key):
             outputs = {p.relative_to(folder/"work").as_posix() for p in (folder/"work").rglob("*") if p.is_file() or p.is_symlink()}
             if outputs - set(job["before"]):
                 raise ValueError("담당 파일 밖에 변경이 있습니다: " + ", ".join(sorted(outputs-set(job["before"]))))
+            with db:
+                knowledge.record_checks(db, run_id, key, worker["role"], context, result)
+            if result.get("antipatterns") and "project" in job:
+                entries = knowledge.proposals(result["antipatterns"])
+                with db:
+                    knowledge.save(db, job["project"], run_id, key, entries, worker["role"])
         except Exception as exc:
             result = dict(status="blocked", summary=str(exc))
         event("완료 · 작업 사본 준비" if result["status"] == "ok" else "대기 · "+result["status"], result["summary"])

@@ -5,7 +5,9 @@ description: 사용자가 Orca 오케스트레이션으로 Blue Harness 정책 �
 
 GitHub PR 생성·PR 링크 리뷰 요청은 [PR 리뷰 절차](../pr-review/SKILL.md)로 연결한다. 로컬 작업 중 리뷰는 기존 code-review 단계를 사용한다.
 
-이 요청의 조정자는 Orca다. 일반 터미널이나 호스트 종류로 조정자를 추정하지 않는다. 같은 요청에서 Blue Harness의 로컬 `workflow start/resume` 또는 `run`으로 워커를 추가 실행하지 않는다. 별개 작업의 일반 터미널 사용에는 영향을 주지 않는다.
+담당 이슈를 받으면 새 Run·Task 생성 전에 원래 워크스페이스에서 `workflow issue-context <이슈 URL>`로 기존 실행을 조회한다. 기존 로컬 실행이면 이 세션이 그 실행의 호스트가 된다. `workflow continue-issue <URL>`로 원래 실행기·작업 트리·커서에서 계속하고, 진행 중인 워커는 관찰하며 원래 승인 질문은 같은 Run으로 전달한다. 기존 Orca 실행이면 반환된 orca_run으로 설치 버전의 run-show와 task-list --run을 조회하고 권한이 확인된 세션에서 원래 Run에 연결한다. 저장된 이벤트만으로 워커 종료나 인수 권한을 판단하지 않는다. 신규 Run 등록 시에도 orca-run이 기존 실행을 반환하면 새 Dispatch 배정 전에 그 기록으로 돌아간다.
+
+새 Orca 작업 또는 기존 Orca Run을 재개하는 경우 조정자는 Orca다. 한 단계에 Orca Dispatch와 로컬 워커를 중복 배정하지 않는다.
 
 1. 이 컴퓨터에 설치된 Orca `orchestration` 스킬 및 CLI 버전에 맞는 가이드를 읽고 실제 runtime·Run·Task·Dispatch 상태를 확인한다. 현재 세션이 유효한 worker Dispatch라면 배정된 단계만 직접 수행하고 해당 Dispatch로 결과를 반환한다. 오케스트레이션 연결이 불가능하면 구체적인 오류를 보고한다.
 2. 코디네이터는 업무 흐름을 정하고 이 스킬 기준 `../../scripts/blue.py workflow show <이름>`으로 단계와 조건을 읽는다. 예를 들어 “Orca 오케스트레이션으로 환불 정책 수정해줘”는 policy-change다. `policy-target --topic <실제 키>`로 원본 프로젝트를 확인한다.
@@ -42,3 +44,5 @@ ui-preview와 ui-approval 사이에 **ui-design-review**를 별도 읽기 전용
 구현 전 점검 brief에는 --issue-url로 원본 라벨을 확인하고, 이번 명시적 담당 범위를 우선한다. 역할이 여러 개인 이슈에서 이번 담당 범위가 불명확하면 질문한다. 확정된 계약·분리된 파일·독립 검증이 있는 역할만 병렬로 열며 백엔드는 화면 검토 중 시작할 수 있다. UI 승인 후 웹·앱을 시작하고 각 구현 brief에 --role backend/frontend/app 중 실제 담당을 지정한다. 전체 합류 후 통합 리뷰·QA를 배정한다. 버그와 회귀 비교는 실제 Dispatch 도구 출력에서 수정 전후 같은 입력과 명령의 관찰값을 확인하고 보고서를 인계한다.
 
 버그 재현·회귀 기준 검사와 해당 QA를 완료 보고할 때 현재 Dispatch의 실제 Codex JSONL 또는 Claude stream-json 파일을 `announce ... --trace-file <경로>`로 전달한다. CLI가 comparisons와 실제 명령 출력을 대조하고 같은 Run의 작업 보고서 HTML을 등록한다. 외부 실행기가 호환되는 실행 기록을 제공하지 않으면 대기로 남기고 필요한 근거를 알린다.
+
+각 워커에게 brief의 verified_antipatterns와 feedback_to_check를 전달한다. 실제 Dispatch의 회고 결과는 announce에 소유 --project와 --result-file <워커 결과 JSON>을 함께 지정한다. 재작업은 --project와 auto_rework로 관찰 사유를 기록한다. 사용자 피드백은 workflow feedback orca:<Run ID> --project <프로젝트> --role <적용 역할> --note "<의견>"으로 남기고 workflow retrospective로 원문을 확인한다.

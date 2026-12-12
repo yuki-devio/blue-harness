@@ -62,7 +62,7 @@ def tree_html(item):
 
 
 NAV = (("/active", "오케스트레이션", "tasks"), ("/history", "작업 이력", "history"),
-       ("/agents", "에이전트 로그", "agents"), ("/reports", "작업 보고서", "tasks"), ("/ui-reviews", "화면 시안", "tasks"), ("/style-guides", "스타일 가이드", "tasks"), ("/knowledge", "로컬 안티패턴", "history"), ("/mcp", "MCP 연결", "mcp"), ("/sources", "데이터 원본", "database"),
+       ("/agents", "에이전트 로그", "agents"), ("/reports", "작업 보고서", "tasks"), ("/ui-reviews", "화면 시안", "tasks"), ("/style-guides", "스타일 가이드", "tasks"), ("/knowledge", "에이전트 회고·안티패턴", "history"), ("/mcp", "MCP 연결", "mcp"), ("/sources", "데이터 원본", "database"),
        ("/health", "하네스 정기점검", "check"), ("/catalog", "하네스 구성요소", "nodes"))
 ICONS = {
     "nodes": '<rect x="2" y="8" width="5" height="5" rx="1"/><rect x="13" y="2" width="5" height="5" rx="1"/><rect x="13" y="13" width="5" height="5" rx="1"/><path d="M7 10.5h3V4.5h3m-3 6v5h3"/>',
@@ -1066,22 +1066,47 @@ def harness_task(root, history, key, number):
 
 
 def knowledge_view(root, db, query, number):
+    title = "에이전트 회고·안티패턴"
+    body = heading(title) + search_form("/knowledge", query)
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")} if db else set()
+    pattern = query.get("q", "").casefold()
+    states = {"proposed": "검토 후보", "accepted": "채택", "dismissed": "제외"}
     rows = []
-    if db and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lessons'").fetchone():
-        rows = list(db.execute("SELECT id,project,run,status,data FROM lessons ORDER BY rowid DESC"))
-    q = query.get("q", "").casefold()
-    rows = [r for r in rows if not q or q in " ".join(r).casefold()]
+    if "lessons" in tables:
+        counts = {}
+        if "lesson_checks" in tables:
+            counts = {key: (total, repeats) for key,total,repeats in db.execute(
+                "SELECT lesson,COUNT(*),SUM(outcome='recurred') FROM lesson_checks GROUP BY lesson")}
+        for key,project,run,state,data in db.execute("SELECT id,project,run,status,data FROM lessons ORDER BY rowid DESC"):
+            item = json.loads(data)
+            role = activity.AGENTS.get(item.get("role"), "프로젝트 공통")
+            if pattern and pattern not in " ".join((key, project, run, data, role, states[state])).casefold():
+                continue
+            checks, repeats = counts.get(key, (0, 0))
+            rows.append([esc(project), esc(role), esc(states[state]), log_text(item["symptom"]), log_text(item["cause"]),
+                         log_text(item["evidence"]), log_text(item["prevention"]), f"{checks} / {repeats}",
+                         anchor("/run", run, run), esc(key)])
     start = (number-1)*PAGE_SIZE
-    visible = []
-    for key,project,run,state,data in rows[start:start+PAGE_SIZE]:
-        item = json.loads(data)
-        visible.append([esc(project), esc({"proposed":"검토 후보","accepted":"채택","dismissed":"제외"}[state]),
-                        esc(item["symptom"]), log_text(item["cause"]), log_text(item["evidence"]),
-                        log_text(item["prevention"]), anchor("/run", run, run), esc(key)])
-    title = "로컬 안티패턴"
-    body = heading(title) + search_form("/knowledge", query) + '<section class="panel">' + table(
-        ["프로젝트","상태","증상","원인","근거","예방 검사","실행","기록 ID"], visible, "기록된 안티패턴이 없습니다.")
-    return page(root,title,body+pager("/knowledge",query,number,start+PAGE_SIZE<len(rows))+"</section>","/knowledge")
+    body += '<section class="panel"><h2>재발 방지 검사</h2>' + table(
+        ["프로젝트","적용 역할","상태","문제","원인","근거","예방 검사","검사 / 재발","최초 실행","교훈 ID"],
+        rows[start:start+PAGE_SIZE], "기록된 교훈이 없습니다.") + "</section>"
+    notes = []
+    if "feedback" in tables:
+        for key, project, run, target, source, note, dismissed, linked in db.execute("""
+            SELECT f.id,f.project,f.run,f.role,f.source,f.note,f.dismissed,
+                   EXISTS(SELECT 1 FROM lesson_occurrences o WHERE o.feedback=f.id)
+            FROM feedback f ORDER BY f.rowid DESC"""):
+            role = activity.AGENTS.get(target, target)
+            label = {"user":"사용자 피드백", "worker":"워커 관찰", "rework":"재작업 지적"}.get(source, source)
+            if pattern and pattern not in " ".join((key, project, run, role, target, label, note)).casefold():
+                continue
+            notes.append([esc(project), esc(role), esc(label), log_text(note),
+                          "제외" if dismissed else "후보에 연결됨" if linked else "검토 대기", anchor("/run", run, run), esc(key)])
+    body += '<section class="panel"><h2>피드백과 재작업</h2>' + table(
+        ["프로젝트","적용 역할","출처","관찰 내용","상태","실행","피드백 ID"],
+        notes[start:start+PAGE_SIZE], "기록된 피드백이 없습니다.") + "</section>"
+    body += pager("/knowledge", query, number, start+PAGE_SIZE < max(len(rows), len(notes)))
+    return page(root, title, body, "/knowledge")
 
 
 def sources_view(root, db, history, error):

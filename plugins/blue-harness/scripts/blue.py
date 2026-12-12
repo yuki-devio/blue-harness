@@ -11,6 +11,7 @@ from uuid import uuid4
 
 import regression
 import activity
+import knowledge
 import health
 from contextlib import closing
 import pull_requests
@@ -149,7 +150,9 @@ def run_cli(runtime, root, prompt, writable, capture=False, observer=None, cance
     if observer:
         env["BLUE_HARNESS_OBSERVER"] = json.dumps(observer)
     if cancel_file is None:
+        guard = workflow.RUN_GUARD.get()
         result = subprocess.run(args, cwd=root, input=prompt.encode("utf-8"), env=env,
+                                pass_fds=(guard,) if guard is not None else (),
                                 stdout=subprocess.PIPE if capture else None)
     else:
         with subprocess.Popen(args, cwd=root, env=env, start_new_session=True, stdin=subprocess.PIPE,
@@ -350,9 +353,24 @@ def main():
             notice = health.notice(health.check(db, catalog_root or root, root))
             if notice:
                 print(notice, file=sys.stderr)
+        memory = knowledge.context(db, root.relative_to(catalog_root or root).as_posix(), args.role, task)
+        if memory:
+            context += "\n프로젝트 회고 · " + json.dumps(memory, ensure_ascii=False)
         activity.external_event(db, run_id, "run", workers.message(worker, "호출", task, location=workers.location(root), explain=True), sys.stderr)
         try:
-            code = run_role(runtime, args.role, task, root, context, args.skill, observer)
+            with tempfile.TemporaryDirectory(prefix="blue-retrospective-") as directory:
+                output = Path(directory).resolve() / "findings.json"
+                context += ("\n" + knowledge.PROMPT + "\n단일 역할 실행에서 기록할 교훈이나 실제 검사 결과가 있으면 "
+                            + str(output) + "에 antipatterns, lesson_checks를 포함한 JSON 객체를 저장한다. "
+                            "실행기에서 쓸 수 없으면 결과 본문에 포함해 조정자에게 전달한다.")
+                code = run_role(runtime, args.role, task, root, context, args.skill, observer)
+                if output.is_file() and output.resolve() == output:
+                    findings = workspace.read_object(output)
+                    project = root.relative_to(catalog_root or root).as_posix()
+                    with db:
+                        knowledge.record_checks(db, run_id, run_id, args.role, memory, findings)
+                        knowledge.save(db, project, run_id, run_id, knowledge.proposals(findings.get("antipatterns")), args.role)
+                        knowledge.retrospective(db, run_id)
         except (ValueError, OSError, KeyboardInterrupt) as exc:
             activity.external_event(db, run_id, "run", workers.message(worker, "중단", str(exc)), sys.stderr)
             raise

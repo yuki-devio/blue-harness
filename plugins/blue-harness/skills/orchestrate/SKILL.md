@@ -28,3 +28,7 @@ CLI 결과에 approval_request와 request_id가 있으면 세션에서 사용자
 이번 사용자 요청에 “프론트엔드만”, “앱만”, “풀스택 전체 담당”처럼 명시된 범위가 있으면 start 또는 해당 범위 질문의 resume에 --role frontend, --role app, --role all 등으로 전달한다. 명시가 없으면 라벨과 실제 담당을 구현 전 점검에서 대조한다. 독립 계약과 분리 가능한 파일이 확인된 역할만 병렬 배정한다. 회귀 비교만 요청하면 regression-test, 기존 동작의 전후 대조까지 요청한 구현이면 --regression으로 실행한다.
 
 시안 승인 요청에는 독립 검증이 끝난 ui_preview.path의 클릭 가능한 로컬 HTML 링크를 질문 앞에 표시한다. 호스트가 파일 링크를 지원하면 해당 링크를 쓰고, 일반 터미널에는 preview_url과 경로를 표시한다. 사용자가 시안을 열 수 없는 원격 세션이면 열람 가능한 환경을 먼저 확인한다.
+
+담당 이슈를 맡기면 원본 저장소와 번호로 `workflow issue-context <이슈 URL>`을 먼저 조회한다. 다른 터미널이나 별도 워크트리에서는 같은 초기화 워크스페이스에 `workflow --workspace <원래 위치>`로 연결한다. “기존에 작업하던 이슈가 있습니다”와 단계·작업 위치·마지막 결과를 알려준다. 단일 중단 로컬 실행이면 `workflow continue-issue <URL>`로 같은 ID를 재개한다. 실행 중에는 진행을 관찰하고, 승인 대기는 원래 질문과 request_id를 사용한다. 환경 차단·실패는 사유를 확인한 다음 기존 resume 절차를 따른다. Orca 기록이면 반환된 orca_run의 실제 상태를 조회해 원래 Run에 연결한다. 실행이 여러 개면 역할·작업 위치를 보여주고 선택한 ID를 --run-id로 전달한다. 신규 범위를 별도 실행으로 분리하라는 명시적 지시에만 --separate-run을 쓴다.
+
+이미 진행 중이거나 끝난 실행에 사용자가 구체적인 수정 피드백을 주면 해당 실행과 적용 역할을 식별해 `workflow feedback <ID> --role <역할> --note "<피드백>"`으로 남긴다. UI 승인 단계의 --revise는 자동 기록되므로 다시 등록할 필요가 없다. 제품 정책 결정은 기존 승인 절차를 따른다. 회고 요청에는 `workflow retrospective <ID>`의 HTML을 열어 관찰·원인·근거·예방 검사를 대조한다. 아직 원인이 열린 항목은 해당 워커 결과나 QA 근거에서 확인한 뒤 feedback --feedback-id <관찰 ID>에 --cause, --evidence, --prevention을 함께 전달한다. 프로젝트 차원의 채택·제외는 knowledge accept/dismiss로 기록한다.

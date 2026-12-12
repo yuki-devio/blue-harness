@@ -32,6 +32,14 @@ if "files" in context and "source_directory" in context and os.environ.get("PARA
         (Path.cwd() / filename).write_text(role)
     print(json.dumps({"status":"ok", "summary":role}))
     sys.exit()
+if os.environ.get("PAUSE_IMPL") and json.loads(os.environ["BLUE_HARNESS_OBSERVER"])["worker"]["step"] == "implement":
+    import time
+    marker = Path(os.environ["PAUSE_IMPL"])
+    if not marker.exists():
+        marker.touch()
+        deadline = time.monotonic()+10
+        while not marker.with_suffix(".release").exists() and time.monotonic()<deadline:
+            time.sleep(.03)
 queue = Path(os.environ["RESPONSES"])
 items = json.loads(queue.read_text())
 item = items.pop(0)
@@ -660,6 +668,9 @@ print(json.dumps(dict(obj,id=identifier,created_at='2026-12-08T10:00:00Z')))
                                    "--issue-url", "https://github.com/demo/app/issues/12").stdout)
         rid = res["id"]
         first = res["ui_preview"]
+        pending = json.loads(self.call("continue-issue","https://github.com/demo/app/issues/12").stdout)
+        self.assertEqual((pending["id"], pending["request_id"], pending["next_action"]),
+                         (rid, res["request_id"], "answer_question"))
         self.assertIn("ui-approval", res["current"]["step"])
         board = Path(first["path"]).read_text()
         for value in ("소스 HTML 렌더링", "빈 값 제출", "입력 오류", 'href="#error"', "p{color:blue}", "github.com/demo/app/issues/12"):
@@ -676,6 +687,11 @@ print(json.dumps(dict(obj,id=identifier,created_at='2026-12-08T10:00:00Z')))
         end = json.loads(self.call("resume", rid, "--approve", "--request-id", gate["request_id"], "--answer", "반영").stdout)
         self.assertEqual(end["state"], "completed", end)
         self.assertEqual(team.read_text(), "승인 상태 반영")
+        retrospective = Path(end["retrospective_path"]).read_text()
+        for note in ("오류 상태에서 버튼과 겹침", "오류 문구 수정"):
+            self.assertIn(note, retrospective)
+        self.assertNotIn("건너뛰기로", retrospective)
+
         rows = json.loads(self.call("ui-reviews", "--issue", "demo/app#12").stdout)
         self.assertEqual([r["status"] for r in rows], ["승인", "수정 요청", "검증 수정 요청"])
         self.assertTrue(all(Path(r["path"]).is_file() for r in rows))
@@ -827,6 +843,86 @@ print(json.dumps(dict(obj,id=identifier,created_at='2026-12-08T10:00:00Z')))
         self.assertEqual(done["state"],"completed",done)
         for role in roles:
             self.assertEqual((self.app/(role+".txt")).read_text(), role)
+
+    def test_resume_same_issue_after_orphan_worker_exits(self):
+        import time
+        issue = "https://github.com/demo/app/issues/23"
+        marker = self.root.parent/"stage"
+        self.env["PAUSE_IMPL"] = str(marker)
+        self.responses(answer(),answer())
+        initial = subprocess.Popen([sys.executable,str(CLI),"workflow","start","implementation","--project","app",
+                                    "--issue-url",issue,"--task","구현"],cwd=self.root, env=self.env,
+                                   stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        try:
+            until = time.monotonic()+8
+            while not marker.exists() and time.monotonic()<until:
+                time.sleep(.05)
+            self.assertTrue(marker.exists())
+            key = json.loads(self.call("issue-context",issue).stdout)["active"][0]["id"]
+            initial.kill()
+            initial.wait(timeout=3)
+            again = json.loads(self.call("start","implementation","--issue-url",issue,"--task","계속").stdout)
+            self.assertEqual((again["id"],again["next_action"]), (key,"watch"))
+            self.assertEqual(json.loads(self.call("issue-context",issue.replace("/app/", "/other/")).stdout)["active"],[])
+            marker.with_suffix(".release").touch()
+            until = time.monotonic()+5
+            while time.monotonic()<until:
+                info = json.loads(self.call("issue-context",issue).stdout)
+                if info["next_action"] == "resume_checkpoint":
+                    break
+            self.assertEqual(info["next_action"],"resume_checkpoint")
+            self.responses(answer(),answer(),answer(evidence=["검증"]))
+            done = json.loads(self.call("continue-issue",issue).stdout)
+            self.assertEqual((done["id"],done["state"],done["resumed_from"]), (key,"completed","implement"))
+            self.assertEqual(len(json.loads(self.call("status").stdout)),1)
+            history = json.loads(self.call("status",key).stdout)["history"]
+            self.assertEqual([v["step"] for v in history].count("preflight"),1)
+        finally:
+            marker.with_suffix(".release").touch()
+            if initial.poll() is None:
+                initial.kill()
+                initial.wait()
+
+    def test_issue_attach_across_orca_and_local_keeps_gates(self):
+        issue = "https://github.com/demo/app/issues/24"
+        self.responses(answer("decision",question="범위 선택?"))
+        local = json.loads(self.call("start","implementation","--project","app","--issue-url",issue,"--task","구현").stdout)
+        cmd = ("orca-run","R24","--event","started","--task","구현","--issue-url",issue)
+        found = json.loads(self.call(*cmd).stdout)
+        self.assertEqual(found["active"][0]["request_id"],local["request_id"])
+        self.assertEqual(found["active"][0]["id"],local["id"])
+        self.call("cancel",local["id"],"--reason","취소")
+        self.call(*cmd)
+        found = json.loads(self.call("start","auto","--issue-url",issue,"--task","다른 터미널").stdout)
+        self.assertEqual((found["orca_run"],found["next_action"]),("R24","bind_orca"))
+        self.call("orca-run","R25","--event","started","--issue-url",issue,"--task","별도 영역","--separate-run")
+        self.assertEqual(json.loads(self.call("continue-issue",issue).stdout)["next_action"],"choose_run")
+        self.assertEqual(json.loads(self.call("continue-issue",issue,"--run-id","orca:R25").stdout)["orca_run"],"R25")
+
+    def test_retrospective_closes_feedback_loop_without_crossing_project_or_role(self):
+        lesson = dict(symptom="오류 안내 겹침",cause="고정 높이",evidence="360px 폼 재현",prevention="360px 오류 상태 확인")
+        self.responses(answer(),answer(),answer(),answer(evidence=["OK"]))
+        run = json.loads(self.call("start","implementation","--project","app","--role","frontend","--task","오류 안내").stdout)["id"]
+        note = json.loads(self.call("feedback",run,"--role","frontend","--note","오류가 가려짐").stdout)
+        def brief(role, project="app"):
+            return json.loads(self.call("brief","implementation","--step","implement","--role",role,"--project",project).stdout)
+        self.assertEqual(brief("frontend")["feedback_to_check"][0]["id"],note["feedback_id"])
+        self.assertNotIn("feedback_to_check",brief("app"))
+        self.assertNotIn("feedback_to_check",brief("frontend","product"))
+        self.responses(answer(),answer(antipatterns=[dict(lesson,feedback_id=note["feedback_id"])]),
+                       answer(),answer(evidence=["OK"]))
+        self.call("start","implementation","--project","app","--role","frontend","--task","오류 검증")
+        key = json.loads(self.call("knowledge","list","--project","app").stdout)[0]["id"]
+        self.call("knowledge","accept",key,"--project","app")
+        self.assertNotIn("feedback_to_check",brief("frontend"))
+        self.assertNotIn("verified_antipatterns",brief("backend"))
+        self.assertEqual(brief("frontend")["verified_antipatterns"][0]["id"],key)
+        self.responses(answer(),answer(antipatterns=[lesson],lesson_checks=[dict(id=key,outcome="recurred",evidence="320px에서 재발")]),
+                       answer(),answer(evidence=["재검증"]))
+        done = json.loads(self.call("start","implementation","--project","app","--role","frontend","--task","경계 확인").stdout)
+        self.assertIn("320px에서 재발",Path(done["retrospective_path"]).read_text())
+        lessons = json.loads(self.call("knowledge","list","--project","app").stdout)
+        self.assertEqual([(v["id"],v["status"]) for v in lessons], [(key,"accepted")])
 
     def test_feature_technical_bug_and_recovery(self):
         for name, responses in (
