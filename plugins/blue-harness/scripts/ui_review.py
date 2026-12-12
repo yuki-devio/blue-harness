@@ -94,7 +94,49 @@ def figure(image, title, boxes, size):
     return f'<figure><figcaption>{title} · {mode}</figcaption><div class="shot">' + visual + "".join(overlays) + "</div></figure>"
 
 
-def render(directory, source, issue=""):
+PLATFORMS = {"desktop-web": "PC 웹", "mobile-web": "모바일 웹", "app": "앱"}
+
+
+def platform_coverage(spec, states, files):
+    scope = spec["platform_scope"]
+    if not isinstance(scope, dict) or set(scope) != set(PLATFORMS):
+        raise ValueError("PC 웹·모바일 웹·앱 각각의 적용 여부와 프로젝트 근거가 필요합니다.")
+    expected = set()
+    for platform, decision in scope.items():
+        if (not isinstance(decision, dict) or type(decision.get("applies")) is not bool
+                or required(decision, "source") not in files):
+            raise ValueError("플랫폼 판단의 원본 경로를 source_files에 포함하세요.")
+        required(decision, "reason")
+        if decision["applies"]:
+            expected.add(platform)
+    groups = {}
+    for state in states:
+        platform = required(state, "platform")
+        group = groups.setdefault(required(state, "logical_state"), {})
+        viewport = state.get("viewport")
+        if platform not in expected or platform in group:
+            raise ValueError("적용 대상 플랫폼마다 같은 논리 상태의 시안이 하나씩 필요합니다.")
+        if not isinstance(viewport, list) or len(viewport) != 2 or not all(type(n) is int and 0 < n <= 12000 for n in viewport):
+            raise ValueError("각 플랫폼의 실제 뷰포트 크기를 기록하세요.")
+        group[platform] = viewport[0]
+    represented = {platform for widths in groups.values() for platform in widths}
+    if expected != represented:
+        raise ValueError("적용한다고 선언한 플랫폼마다 실제 화면 시안이 필요합니다.")
+    exceptions = spec.get("platform_exceptions", {})
+    if not isinstance(exceptions, dict) or exceptions.keys() - groups.keys():
+        raise ValueError("플랫폼 예외의 논리 상태를 확인하세요.")
+    for key, widths in groups.items():
+        excluded = exceptions.get(key, {})
+        if not isinstance(excluded, dict) or expected - widths.keys() != excluded.keys():
+            raise ValueError(f"{key}의 플랫폼별 시안 또는 해당 상태가 없는 근거가 필요합니다.")
+        for platform in excluded:
+            required(excluded, platform)
+        if "desktop-web" in widths and "mobile-web" in widths and widths["desktop-web"] <= widths["mobile-web"]:
+            raise ValueError(f"{key}의 PC·모바일 화면을 실제로 다른 뷰포트에서 렌더링하세요.")
+    return {"targets": scope, "exceptions": exceptions}
+
+
+def render(directory, source, issue="", *, require_platforms=False, legacy_revisions=()):
     spec = json.loads(local_file(directory, "screens.json").read_text(encoding="utf-8"))
     evidence = required(spec, "capture_evidence")
     files = spec.get("source_files")
@@ -107,16 +149,25 @@ def render(directory, source, issue=""):
     ids = [required(s, "id") for s in states]
     if len(set(ids)) != len(ids) or not all(re.fullmatch(r"[A-Za-z0-9_-]+", key) for key in ids):
         raise ValueError("화면 상태마다 고유한 영문·숫자 ID가 필요합니다.")
+    coverage = platform_coverage(spec, states, files) if "platform_scope" in spec else None
+    if require_platforms and coverage is None and not legacy_revisions:
+        raise ValueError("새 시안에는 플랫폼별 적용 근거(platform_scope)가 필요합니다.")
     state_index = {}
     pixel_states = []
     sections = []
     for state in states:
         key = state["id"]
         title = escape(required(state, "title"))
+        if coverage:
+            title = escape(PLATFORMS[state["platform"]]) + " · " + title
         description = escape(required(state, "description"))
         trigger = escape(required(state, "trigger"))
         kind = required(state, "kind")
         proposed, size = capture(directory, required(state, "after"), state.get("viewport"), bundle=True)
+        if coverage and proposed.startswith(b"\x89PNG"):
+            ratio = state.get("pixel_ratio", 1)
+            if type(ratio) not in (int, float) or not 0 < ratio <= 10 or abs(state["viewport"][0] * ratio - size[0]) > 1:
+                raise ValueError(f"{key}의 PNG 너비와 기록한 뷰포트·배율이 일치하지 않습니다.")
         boxes = state.get("regions")
         if not isinstance(boxes, list) or not boxes:
             raise ValueError("각 시안의 수정 범위를 regions에 표시하세요.")
@@ -152,14 +203,31 @@ def render(directory, source, issue=""):
                 raise ValueError(f"연결할 화면 상태가 없습니다: {target}")
             label = escape(required(states[ids.index(target)], "title"))
             links.append(f'<li>{escape(required(edge,"action"))} → <a href="#{target}">{label}</a></li>')
-        sections.append(f'<section id="{key}"><h2>{title}</h2><p>{description}</p><p>진입 동작 · {trigger}</p>'
+        attributes = ""
+        if coverage:
+            width, height = state["viewport"]
+            attributes = (f' data-platform="{state["platform"]}" data-logical-state="{escape(state["logical_state"], quote=True)}"'
+                          f' data-viewport="{width}x{height}" data-pixel-ratio="{escape(str(state.get("pixel_ratio", 1)), quote=True)}"')
+        sections.append(f'<section id="{key}"{attributes}><h2>{title}</h2><p>{description}</p><p>진입 동작 · {trigger}</p>'
                         + '<div class="pair">' + left + figure(proposed, "변경 시안", boxes, size) + '</div>'
                         + ('<ul>' + ''.join(links) + '</ul>' if links else '<p>이 흐름의 종료 상태</p>') + '</section>')
         if proposed.startswith(b"\x89PNG") and (kind == "new" or before.startswith(b"\x89PNG")):
             pixel_states.append(key)
         state_index[key] = dict(signature=digest(sections[-1].encode()),
                                 targets=[edge["to"] for edge in transitions])
+        if coverage:
+            state_index[key]["logical_state"] = state["logical_state"]
     nav = ' · '.join(f'<a href="#{s["id"]}">{escape(s["title"])}</a>' for s in states)
+    if coverage:
+        nav = " · ".join(f'<a href="#{s["id"]}">{PLATFORMS[s["platform"]]} · {escape(s["title"])}</a>' for s in states)
+        coverage_lines = []
+        for platform, label in PLATFORMS.items():
+            decision = coverage["targets"][platform]
+            status = "적용" if decision["applies"] else "범위 밖"
+            coverage_lines.append(f"{label} · {status} · {decision['reason']} ({decision['source']})")
+        for key, excluded in coverage["exceptions"].items():
+            coverage_lines.extend(f"{key} · {PLATFORMS[platform]} 제외 · {reason}" for platform, reason in excluded.items())
+        evidence += " / " + " / ".join(coverage_lines)
     style = ('*{box-sizing:border-box}body{font:16px/1.5 system-ui;margin:2vw;color:#182135}section{padding:20px 0;border-top:1px solid #aaa}'
              '.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}figure{margin:0;background:#f3f5f8;padding:8px}'
              'figcaption{font-weight:700}.shot{position:relative}.shot img,.shot svg{width:100%;display:block}.shot iframe{border:0;pointer-events:none}.shot i{position:absolute;border:3px solid #e11;pointer-events:none}')
@@ -169,12 +237,16 @@ def render(directory, source, issue=""):
              + ('<p>담당 이슈 · ' + escape(issue) + '</p>' if issue else '') + '<nav>' + nav +
              '</nav><details><summary>실행·캡처 근거</summary><p>' + escape(evidence) + '</p><pre>' +
              escape("\n".join(f"{name} · {sha}" for name, sha in hashes.items())) + '</pre></details>' + ''.join(sections) + '</main></html>').encode()
+    if require_platforms and coverage is None and digest(board) not in legacy_revisions:
+        raise ValueError("이전 등록 판과 다른 새 시안에는 platform_scope가 필요합니다.")
     path = directory / "comparison.html"
     with tempfile.NamedTemporaryFile(dir=directory, delete=False) as stream:
         stream.write(board)
     Path(stream.name).replace(path)
     review = dict(path=str(path), revision=digest(board), source_files=hashes, states=ids,
                   state_index=state_index, source_root=str(source), captured_states=pixel_states)
+    if coverage:
+        review["platform_coverage"] = coverage
     # Standalone renderers and the workflow must refer to the same final board.
     with tempfile.NamedTemporaryFile(dir=directory, mode="w", encoding="utf-8", delete=False) as receipt:
         json.dump(review, receipt, ensure_ascii=False)
@@ -207,6 +279,7 @@ def review_scope(preview, guide, previous):
     if (not old or set(old) != set(checks) or set(current) != set(states)
             or previous.get("source_root") != preview.get("source_root")
             or previous.get("source_files") != preview.get("source_files")
+            or previous.get("platform_coverage") != preview.get("platform_coverage")
             or previous.get("guide_revision") != guide["revision"]):
         return full
     changed = {key for key in old.keys() | current.keys() if old.get(key) != current.get(key)}
@@ -214,6 +287,11 @@ def review_scope(preview, guide, previous):
     if not changed:
         # A user can request an interaction change that isn't visible in still captures.
         return full
+    # Shared component changes can alter wrapping on a sibling platform.
+    changed_groups = {graph[k]["logical_state"] for graph in (old, current) for k in changed
+                      if k in graph and graph[k].get("logical_state")}
+    for graph in (old, current):
+        changed.update(k for k, node in graph.items() if node.get("logical_state") in changed_groups)
     affected = set(changed)
     for graph in (old, current):
         for origin, node in graph.items():
@@ -273,9 +351,23 @@ def validation(result, preview, guide, root, previous=None):
         required(finding, "problem")
         required(finding, "fix")
     inherited = [key for key in preview["states"] if key not in checks]
+    layout = {}
+    if preview.get("platform_coverage"):
+        observations = data.get("layout")
+        if not isinstance(observations, dict) or observations.keys() != checks.keys():
+            raise ValueError("직접 검사한 각 상태에 행동 위계·배치·조작 관찰(layout)을 기록하세요.")
+        flagged = {finding["state"] for finding in findings}
+        for key, observation in observations.items():
+            for field in ("hierarchy", "geometry", "interaction"):
+                required(observation, field)
+            verdict = required(observation, "verdict")
+            if verdict not in {"ok", "rework"} or verdict == "rework" and key not in flagged:
+                raise ValueError(f"{key} 배치 결함은 독립 검증의 재작업 지적으로 연결하세요.")
+        layout = {key: previous["layout"][key] for key in inherited}
+        layout.update(observations)
     merged = {key: previous["checks"][key] for key in inherited}
     merged.update(checks)
-    return dict(data, checks=merged, scope=dict(scope, inherited=inherited),
+    return dict(data, checks=merged, layout=layout, platform_coverage=preview.get("platform_coverage"), scope=dict(scope, inherited=inherited),
                 state_index=preview.get("state_index", {}), source_root=preview.get("source_root"),
                 source_files=preview["source_files"])
 

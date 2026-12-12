@@ -49,6 +49,11 @@ queue.write_text(json.dumps(items))
 if "preview" in item:
     import subprocess
     spec = item.pop("preview")
+    spec.setdefault("platform_scope", {k:dict(applies=k=="mobile-web", source="view.html", reason="test mobile project")
+                                       for k in ("desktop-web","mobile-web","app")})
+    for state in spec["states"]:
+        state.setdefault("platform", "mobile-web")
+        state.setdefault("logical_state", state["id"])
     folder = Path(context["working_directory"])
     subprocess.run([sys.executable, context["capture_helper"], "--source", context["source_directory"],
                     "--html", "view.html", "--output", str(folder / "before.html")], check=True)
@@ -57,6 +62,8 @@ if "preview" in item:
 if item.pop("check_ui", False):
     preview = context["ui_preview"]
     item["validation"] = dict(revision=preview["revision"], guide_revision=context["style_guide"]["revision"],
+        layout={k:dict(verdict="ok",hierarchy="복구 버튼과 닫기", geometry="360px 한 열", interaction="닫기 후 포커스 복귀")
+                for k in context["review_scope"]["required"]},
         checks={k:"원본과 변경 후 입력 상태 비교" for k in context["review_scope"]["required"]},
         comparisons=[dict(service="GOV.UK", source="https://design-system.service.gov.uk/components/text-input/", observation="오류를 입력 위에 배치한다.")],
         findings=[dict(state="error", problem="오류 상태에서 버튼과 겹침", fix="그룹 간격 토큰 적용")] if item["status"] == "rework" else [])
@@ -652,6 +659,39 @@ print(json.dumps(dict(obj,id=identifier,created_at='2026-12-08T10:00:00Z')))
         context = json.loads(self.trace.read_text().splitlines()[-1])[2]
         self.assertEqual(context["verified_antipatterns"][0]["prevention"], lesson["prevention"])
 
+    def test_ui_import_requires_supported_platforms_and_distinct_viewports(self):
+        folder = self.root.parent / "coverage"
+        folder.mkdir()
+        (folder/"after.html").write_text("<p>충돌</p>")
+        (self.app/"platforms.md").write_text("PC 웹과 모바일 웹에서 검토")
+        state = dict(id="pc-error", logical_state="error", platform="desktop-web", title="승인 충돌",
+                     kind="new", after="after.html", viewport=[360, 900], description="복구", trigger="승인",
+                     regions=[[2,2,40,10]], transitions=[])
+        spec = dict(source_files=["platforms.md"], capture_evidence="project renderer", states=[state])
+        def run():
+            (folder/"screens.json").write_text(json.dumps(spec))
+            return self.call("ui-import", "--source", str(self.app), "--directory", str(folder),
+                             "--run-id", "screens", check=False)
+        self.assertNotEqual(run().returncode, 0)
+        spec["platform_scope"] = {key:dict(applies=key!="app",source="platforms.md",reason="프로젝트 범위")
+                                  for key in ("desktop-web", "mobile-web", "app")}
+        self.assertNotEqual(run().returncode, 0)
+        spec["states"].append(dict(state, id="phone-error", platform="mobile-web"))
+        self.assertNotEqual(run().returncode, 0)
+        state.update(viewport=[1280,900])
+        result = run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        board = Path(json.loads(result.stdout)["path"]).read_text()
+        self.assertIn("PC 웹 · 승인 충돌", board)
+        self.assertIn("모바일 웹 · 승인 충돌", board)
+        spec["platform_scope"]["app"]["applies"] = True
+        self.assertNotEqual(run().returncode, 0)
+        spec["platform_exceptions"] = {"error":{"app":"이번 앱에는 승인 기능이 없음"}}
+        self.assertNotEqual(run().returncode, 0)
+        spec["states"].append(dict(state, id="app-summary", platform="app", logical_state="summary"))
+        spec["platform_exceptions"]["summary"] = {"mobile-web":"앱 전용", "desktop-web":"앱 전용"}
+        self.assertEqual(run().returncode, 0)
+
     def test_orca_delta_checks_both_ends_and_rejects_missing_checks(self):
         folder = self.root.parent / "preview"
         folder.mkdir()
@@ -663,6 +703,10 @@ print(json.dumps(dict(obj,id=identifier,created_at='2026-12-08T10:00:00Z')))
             spec["states"].append(dict(id=key, title=key, description=key, trigger="open", kind="new",
                                        viewport=[360, 720], after=key+".html", regions=[[1,1,20,10]],
                                        transitions=[dict(to=target, action="open")] if target else []))
+        spec["platform_scope"] = {k:dict(applies=k=="mobile-web",source="view.html",reason="fixture")
+                                  for k in ("mobile-web","desktop-web","app")}
+        for state in spec["states"]:
+            state.update(platform="mobile-web",logical_state=state["id"])
         manifest = folder / "screens.json"
         manifest.write_text(json.dumps(spec))
         args = ["ui-import", "--source", str(self.app), "--directory", str(folder), "--run-id", "delta"]
@@ -673,6 +717,8 @@ print(json.dumps(dict(obj,id=identifier,created_at='2026-12-08T10:00:00Z')))
                       guide_revision=guide["style_guide"]["revision"], checks={s["id"]: "observed" for s in spec["states"]},
                       comparisons=[dict(service="GOV.UK", source="https://design-system.service.gov.uk/", observation="layout")],
                       findings=[dict(state="edit", problem="spacing", fix="align")]))
+        report["validation"]["layout"] = {key:dict(verdict="ok",hierarchy="확인 버튼", geometry="360px", interaction="재시도")
+                                          for key in report["validation"]["checks"]}
         path = folder / "review.json"
         path.write_text(json.dumps(report))
         self.call(*args, "--validation-file", str(path))
@@ -684,6 +730,11 @@ print(json.dumps(dict(obj,id=identifier,created_at='2026-12-08T10:00:00Z')))
         path.write_text(json.dumps(report))
         self.assertNotEqual(self.call(*args, "--validation-file", str(path), check=False).returncode, 0)
         report["validation"]["checks"].update(list="opened", done="returned")
+        del report["validation"]["layout"]["other"]
+        report["validation"]["layout"]["edit"]["verdict"] = "rework"
+        path.write_text(json.dumps(report))
+        self.assertNotEqual(self.call(*args, "--validation-file", str(path), check=False).returncode, 0)
+        report["validation"]["layout"]["edit"]["verdict"] = "ok"
         path.write_text(json.dumps(report))
         self.call(*args, "--validation-file", str(path), "--approved-revision", second["revision"])
         rows = json.loads(self.call("ui-reviews").stdout)

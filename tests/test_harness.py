@@ -207,6 +207,13 @@ class HarnessTest(unittest.TestCase):
         self.assertIn("16px", web_reference.read_text())
         self.assertNotIn("navy", web_reference.read_text())
         self.assertEqual(guide.read_text(), "밀집 테이블 버튼은 작은 변형 사용")
+        web_reference.write_text("프로젝트 토큰 navy\n## 화면 설계와 검증 기준\n예전 플러그인 기본값")
+        brief = json.loads(self.invoke("workflow", "brief", "ui-review", "--step", "ui-design-review",
+                                       "--project", "web").stdout)["style_guide"]
+        self.assertIn("프로젝트 토큰 navy", brief["reference.md"])
+        self.assertIn("원본 우선순위와 행동 배치", brief["reference.md"])
+        self.assertNotIn("예전 플러그인 기본값", brief["reference.md"])
+        self.assertEqual(brief["guide.md"], guide.read_text())
 
     def test_multi_project_workspace(self):
         # The umbrella directory is not a Git repo, and its project names do not encode roles.

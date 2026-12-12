@@ -11,6 +11,14 @@ description: 실제 실행 화면 또는 프로젝트 자체 HTML·CSS 렌더링
 4. 화면마다 관련 상태를 빠짐없이 열거한다. 입력 전·포커스·유효성 오류의 위치와 문구·수정 후·제출 중·성공·실패를 실제 동작에 맞게 분리한다. 사진 추가라면 버튼 → 선택 시트/카메라 진입 → 권한 요청·거부 → 앨범 선택·취소 → 미리보기 → 업로드 진행·오류·재시도·완료를 점검한다. 해당 제품에서 가능한 분기만 넣는다. 정책이 미정인 분기는 시안에 제안으로 표시하고 승인 시 선택이 확정되게 한다. 각 상태는 **화면 제목, 진입 동작, 현재와 바뀔 동작, 변경 영역, 다음 화면과 동작**을 가진다.
 5. 아래 형식으로 작업 폴더에 파일을 만든다. 기본 비교서는 로컬 HTML이며 각 상태가 좌우 한 쌍이다. 왼쪽과 오른쪽의 테두리는 비교서 오버레이로만 그린다. 기존 화면의 변경 위치가 다른 경우 before_regions를 별도로 지정한다. 수정 지시를 받으면 이전 판과 피드백을 대조해 모든 영향을 받는 상태와 전이를 새 판으로 갱신한다.
 
+### 플랫폼 범위와 배치
+
+대상 저장소의 라우트·플랫폼 매니페스트·승인 문서에서 이번 기능의 지원 화면을 확인한다. 반응형 웹은 PC 웹과 모바일 웹을 각각 실제 뷰포트에서 렌더링한다. 앱은 제품에 해당 기능이 있고 이번 담당 범위일 때 실제 앱 화면을 별도로 렌더링한다. 앱이나 한 플랫폼에만 있는 기능은 근거를 남긴다. 캡처를 늘리거나 비교서를 데스크톱에서 열어 다른 플랫폼의 근거로 사용하지 않는다.
+
+새 screens.json의 platform_scope에는 desktop-web, mobile-web, app 각각에 applies(boolean), source(source_files에 포함한 원본), reason을 쓴다. 각 상태에 platform과 logical_state를 기록한다. 같은 논리 상태는 적용 플랫폼별로 ID가 고유한 한 쌍씩 만들고 실제 viewport 및 PNG의 pixel_ratio(기본 1)를 기록한다. 특정 플랫폼에만 존재하는 상태는 platform_exceptions[logical_state][생략한 플랫폼]에 근거를 적는다. 전이의 목적지는 해당 플랫폼에서 실제로 열리는 상태 ID다.
+
+프로젝트 시안·스타일 가이드와 인접 컴포넌트에서 결정한 배치를 우선한다. 정의가 비어 있으면 style_guide의 ‘원본 우선순위와 행동 배치’를 사용한다. 각 상태는 현재 사용자가 답해야 할 질문, 주 행동, 취소·닫기, 다른 화면으로 이동하는 링크를 구분한다. 액션이 좁은 폭에서 우연히 두 줄로 꺾이면 그룹 단위로 정렬해 다시 시안을 만든다.
+
 ### 기준 화면 확보
 
 `capture_helper`는 설치된 scripts/ui_capture.py다. 터미널에서 명령을 실행할 때 실제 경로로 치환한다. 결과 파일은 새 판의 working_directory 안에 만든다.
@@ -28,12 +36,17 @@ python3 "$CAPTURE" --source "$SOURCE" --file lib/editor.dart --output "$DRAFT/be
 
 ```json
 {
+  "platform_scope": {
+    "desktop-web":{"applies":true,"source":"pages/editor.html","reason":"웹 편집기"},
+    "mobile-web":{"applies":false,"source":"pages/editor.html","reason":"이 예시는 PC 전용 편집기"},
+    "app":{"applies":false,"source":"pages/editor.html","reason":"이 작업은 웹 편집기 범위"}
+  },
   "capture_evidence": "대상 체크아웃·라우트·재현 명령·기기·데이터 조건 및 참조 디자인 가이드",
   "design_targets": [],
   "source_files": ["pages/editor.html", "styles/editor.css"],
   "states": [
-    {"id":"edit","kind":"existing","title":"편집 · 입력 전","trigger":"편집 열기","description":"필수 입력란을 추가한다.","viewport":[390,844],"before":"before.html","after":"edit.html","regions":[[5,20,90,12]],"transitions":[{"action":"비운 채 저장","to":"error"}]},
-    {"id":"error","kind":"existing","title":"편집 · 입력 오류","trigger":"필수값 없이 저장","description":"입력란 밑에 오류를 표시한다. 왼쪽은 같은 동작 전 기존 폼이다.","viewport":[390,844],"before":"before.html","after":"error.html","regions":[[5,30,90,6]],"transitions":[{"action":"값 수정","to":"edit"}]}
+    {"id":"edit","logical_state":"edit","platform":"desktop-web","kind":"existing","title":"편집 · 입력 전","trigger":"편집 열기","description":"필수 입력란을 추가한다.","viewport":[1280,900],"before":"before.html","after":"edit.html","regions":[[5,20,90,12]],"transitions":[{"action":"비운 채 저장","to":"error"}]},
+    {"id":"error","logical_state":"error","platform":"desktop-web","kind":"existing","title":"편집 · 입력 오류","trigger":"필수값 없이 저장","description":"입력란 밑에 오류를 표시한다. 왼쪽은 같은 동작 전 기존 폼이다.","viewport":[1280,900],"before":"before.html","after":"error.html","regions":[[5,30,90,6]],"transitions":[{"action":"값 수정","to":"edit"}]}
   ]
 }
 ```

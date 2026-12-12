@@ -6,6 +6,7 @@
       "id": "ui-preview",
       "agent": "ui-ux",
       "skill": "ui-ux-review",
+      "platform_review": true,
       "task": "실제 소스의 기준 화면을 캡처하거나 원본 HTML·CSS를 렌더링한다. 격리된 복사본에서 화면별 상태·이동·변경 범위를 비교하는 시안을 만들고 관련 팀 시안 원본을 확인한다.",
       "when": "ui_review"
     },

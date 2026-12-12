@@ -134,6 +134,14 @@ def context(root, owner):
     for name in ("reference.md", "guide.md"):
         path = workspace.local_path(root, str((folder / name).relative_to(root)))
         result[name] = path.read_text(encoding="utf-8")
+    # Generated references in existing workspaces can embed an older plugin baseline.
+    baseline = BASELINE.read_text(encoding="utf-8")
+    heading = baseline.splitlines()[0]
+    reference, marker, _ = result["reference.md"].partition("\n" + heading + "\n")
+    if marker:
+        result["reference.md"] = reference + "\n" + baseline
+    else:
+        result["harness_baseline"] = baseline
     summary = folder / "project.md"
     if summary.exists():
         result["project.md"] = workspace.local_path(root, str(summary.relative_to(root))).read_text(encoding="utf-8")

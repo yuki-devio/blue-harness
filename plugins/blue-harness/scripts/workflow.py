@@ -738,7 +738,8 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
                     result["flags"]["implementation_plan"] = True
                 result["flags"]["implementation_design"] = False
     if step["id"] == "ui-preview" and result["status"] == "ok":
-        review = ui_review.render(worker_directory, folder, run.get("work_issue", ""))
+        review = ui_review.render(worker_directory, folder, run.get("work_issue", ""),
+                                  require_platforms=step.get("platform_review", False))
         review.update(design_targets=ui_review.design_targets(root, worker_directory),
                       guide_revision=context["style_guide"]["revision"], version=worker_directory.name, status="검증 대기")
         result["ui_preview"] = review
@@ -1202,7 +1203,9 @@ def command_once(args, root, default_project, invoke, settings):
             run_id = "orca:" + args.run_id
             if args.issue_url:
                 issues.linked_issue(args.issue_url)
-            review = ui_review.render(args.directory.resolve(), args.source.resolve(), args.issue_url or "")
+            registered = {row[0] for row in db.execute("SELECT revision FROM ui_reviews WHERE run=?", (run_id,))}
+            review = ui_review.render(args.directory.resolve(), args.source.resolve(), args.issue_url or "",
+                                      require_platforms=True, legacy_revisions=registered)
             version = review["revision"]
             if args.approved_revision and args.approved_revision != version:
                 raise ValueError("사용자가 검토한 화면과 가져오는 판이 다릅니다.")
