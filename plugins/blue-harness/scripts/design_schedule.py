@@ -20,7 +20,8 @@ def prepare(root):
             raise ValueError("시안 예약 실행 경로를 확인하세요.")
         folder.mkdir(parents=True, exist_ok=True)
     for name in ("workspace.py", "design_master.py", "design_sources.py", "design_pen_export.py",
-                 "design_approval.py", "ui_review.py", "ui_html.py"):
+                 "design_approval.py", "ui_review.py", "ui_html.py", "design_followups.py", "team_design.py",
+                 "ui_policy.py", "ui_source.py", "design_audit.py"):
         master.write(target/"scripts"/name, Path(__file__).with_name(name).read_bytes())
     master.write(target/"templates/service.pen", (master.TEMPLATES/"service.pen").read_bytes())
     return [sys.executable, str(target/"scripts/design_sources.py"), str(root)]

@@ -225,5 +225,8 @@ def sync(root, key=None, due=False):
 
 if __name__ == "__main__":
     import sys
-    results = sync(Path(sys.argv[1]).resolve(), due=True)
+    import design_followups
+    root = Path(sys.argv[1]).resolve()
+    results = sync(root, due=True)
+    design_followups.daily(root)
     sys.exit(int(any(row["error"] for row in results.values())))

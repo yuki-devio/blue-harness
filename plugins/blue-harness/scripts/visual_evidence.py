@@ -163,7 +163,7 @@ def publish(root, run, source, manifest_dir):
         stream.write(html)
     Path(stream.name).replace(target)
     return dict(path=str(target), revision=revision, rule_id=change["rule_id"], screens=sorted(set(change["screens"])),
-                states=len(states), source_files=current)
+                states=len(states), source_files=current, design_scope=spec.get("design_scope", {}))
 
 def archive(root, db, run, report):
     """Publish a verified QA board to the issue index and track mapped team screens once."""
@@ -199,6 +199,10 @@ def archive(root, db, run, report):
         db.execute("INSERT OR IGNORE INTO ui_reviews VALUES(?,?,?,?,?)",
                    (run["id"], revision, revision, relative.as_posix(), "구현 전후 검증"))
         if targets and not team_design.latest(db, run["id"], revision):
-            team_design.save(db, run["id"], revision, "팀 시안 영향 확인", dict(
-                targets=targets, issue=run.get("work_issue"), rule_id=report["rule_id"], path=str(target)))
+            hashes = {name: ui_review.digest(ui_review.local_file(root,name).read_bytes())
+                      if (root/name).is_file() else "" for name in targets.values()}
+            change = run["ui_change"]
+            requirement = team_design.scope(root, hashes, report.get("design_scope"),
+                                            " · ".join([change["approved_rule"], *change["checks"]]))
+            team_design.record_scope(root, db, run["id"], revision, targets, requirement, run.get("work_issue"), visual=True)
     return report

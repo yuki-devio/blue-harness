@@ -26,6 +26,7 @@ import rules
 import workflow
 import style_guide
 import team_design
+import design_followups
 import ui_review
 
 STYLE = Path(__file__).with_name("dashboard.css")
@@ -880,12 +881,27 @@ def review_archive(root, db, query):
             fixes = "".join(f"<li>{esc(f['state'])} · {esc(f['problem'])} → {esc(f['fix'])}</li>" for f in review["findings"])
             link += f"<details><summary>독립 검증 결과</summary><ul>{checks}{refs}{fixes}</ul></details>"
         rows.append([esc(issue), anchor("/run", r["run"], r["run"]), esc(r["status"]), esc(r["version"][:12]), link])
+    issues_by_run = {r["run"]: (f"{r['repository']}#{r['number']}" if r["number"] else "—") for r in archived}
+    items = []
+    for item in design_followups.rows(db):
+        run = item["run"]
+        if query and run not in issues_by_run:
+            continue
+        checked = item["observed"].get("checked")
+        prior = item.get("prior_issue") or "—"
+        match = re.fullmatch(r"https://github[.]com/([\w.-]+/[\w.-]+)/issues/([1-9][0-9]*)/?", prior)
+        if match:
+            prior = f"{match[1]}#{match[2]}"
+        items.append([esc(item["status"]), anchor("/run", run, issues_by_run.get(run, run)), esc(item["change"]),
+                      esc(item["prerequisite"]), esc(prior), esc(item["target"]), esc(local_time(checked) if checked else "점검 전")])
     body = (heading("화면 시안") + '<form class="filters"><label>담당 이슈<input name="q" type="search" '
             'placeholder="번호 또는 저장소#번호" value="' + esc(query) + '"></label><button>조회</button></form>'
+            + f'<h2>아직 팀 시안에 반영할 내 변경 <em>{len(items)}건</em></h2>'
+            + table(["상태", "내 이슈", "내 변경", "선행 변경", "선행 이슈", "팀 시안", "최근 점검"], items,
+                    "이 범위에 미반영 변경이 없습니다.")
             + f'<h2>비교서 <em>{len(rows)}개</em></h2><section class="panel">'
             + table(["이슈", "실행", "승인 상태", "판 ID", "HTML"], rows, "저장된 화면 시안이 없습니다.") + '</section>')
     if db and db.execute("SELECT 1 FROM sqlite_master WHERE name='team_design_events'").fetchone():
-        issues_by_run = {r["run"]: (f"{r['repository']}#{r['number']}" if r["number"] else "—") for r in archived}
         followups = []
         for entry in team_design.inbox(db):
             run, revision = entry["run"], entry["revision"]

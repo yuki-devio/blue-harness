@@ -36,6 +36,7 @@ import ui_review
 import ui_policy
 import ui_source
 import design_changes
+import design_followups
 import design_audit
 import team_design
 
@@ -80,6 +81,16 @@ def arguments(commands):
     source_check.add_argument("--project")
     source_check.add_argument("--source", type=Path, help="같은 제품의 Git 작업 트리")
     source_check.add_argument("--screen", action="append", default=[])
+    followups = actions.add_parser("design-followups", help="완료 이슈의 미반영 시안까지 다시 점검")
+    followups.add_argument("--all", action="store_true")
+    locate = actions.add_parser("design-locate", help="담당자가 추가한 실제 팀 시안 요소를 후속 변경에 연결")
+    locate.add_argument("id")
+    for key in ("revision", "target", "anchor"):
+        locate.add_argument("--"+key, required=True)
+    finish = actions.add_parser("design-finish", help="내 변경까지 팀 시안에 반영된 근거 기록")
+    finish.add_argument("id")
+    for key in ("revision", "target", "sha256", "note"):
+        finish.add_argument("--"+key, required=True)
     actions.add_parser("design-inbox", help="팀 시안 반영·보류·검토 제안 목록")
     audit_ui = actions.add_parser("design-audit", help="Git UI 변경과 팀 시안 검토 기록 대조")
     audit_ui.add_argument("--project")
@@ -100,6 +111,8 @@ def arguments(commands):
         command.add_argument("--revision", required=True)
         if action == "design-stage":
             command.add_argument("--target", required=True, action="append")
+            command.add_argument("--include-prerequisite", help="선행 변경도 맡기로 한 명시적 범위")
+            command.add_argument("--confirm-baseline", help="자동 식별할 수 없는 원본에서 확인한 대상 요소·위치")
     change = actions.add_parser("design-changes", help="실행에 고정한 팀 시안과 최신 버전의 변경 비교")
     change.add_argument("id")
     actions.add_parser("design-master", help="개인용 전체 시안과 화면별 변경자·버전 이력 조회")
@@ -258,6 +271,8 @@ def database(root):
     db = sqlite3.connect(str(dbpath), timeout=10)
     db.executescript("""
         CREATE TABLE IF NOT EXISTS team_design_events (seq INTEGER PRIMARY KEY,run TEXT,revision TEXT,status TEXT,data TEXT);
+        CREATE TABLE IF NOT EXISTS design_followups(run TEXT, revision TEXT, target TEXT, issue TEXT, scope TEXT,
+            observation TEXT, closed TEXT, PRIMARY KEY(run,revision,target));
         CREATE INDEX IF NOT EXISTS team_design_run ON team_design_events(run,revision,seq);
         CREATE TABLE IF NOT EXISTS ui_reviews (run TEXT, version TEXT, revision TEXT, path TEXT, status TEXT,
             PRIMARY KEY(run,version));
@@ -884,6 +899,13 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
             if m["screen_id"] in ids and (root / m["design"]).is_file():
                 name = m["design"]
                 review["design_targets"][name] = ui_review.digest(ui_review.local_file(root,name).read_bytes())
+        if run.get("ui_policy", {}).get("team_scope") and review["design_targets"]:
+            manifest = workspace.read_object(worker_directory / "screens.json")
+            targets = review["design_targets"]
+            review["team_targets"] = targets
+            scope = team_design.scope(root, targets, manifest.get("design_scope"), run["task"][:180])
+            review["design_scope"] = scope
+            review["design_targets"] = {k:v for k,v in targets.items() if scope[k]["present"]}
         result["ui_preview"] = review
     if step["id"] == "ui-design-review" and result["status"] in ("ok", "rework"):
         result["validation"] = ui_review.validation(result, preview, guide, root, previous_validation)
@@ -1320,7 +1342,8 @@ def design_command(args, root, owner, db):
         policy = ui_policy.settings(root, owner)
         if op == "design-stage":
             mapped = [m["design"] for m in policy["mappings"]]
-            emit(team_design.stage(root, db, args.id, args.revision, args.target, mapped))
+            emit(team_design.stage(root, db, args.id, args.revision, args.target, mapped,
+                                        include_prior=args.include_prerequisite, confirmed=args.confirm_baseline))
             return 0
         entry = team_design.latest(db,args.id,args.revision)
         if not entry or not entry.get("review"):
@@ -1458,8 +1481,21 @@ def command_once(args, root, default_project, invoke, settings):
                     index["schedule_error"] = index["schedule"].startswith(("예약 설정 실패", "자동 예약 미지원"))
                 schedule = index.get("schedule")
                 schedule_error = daily and index.get("schedule_error")
-            emit(dict(**projection, sources=results, source_id=key, schedule=schedule))
+            emit(dict(**projection, sources=results, source_id=key, schedule=schedule,
+                      outstanding_design_changes=design_followups.refresh(root, db)))
             return int(bool(schedule_error or projection["pending"] or any(s["error"] for s in results.values())))
+        if op == "design-followups":
+            design_followups.refresh(root, db)
+            emit(design_followups.rows(db, args.all))
+            return 0
+        if op == "design-locate":
+            check_local_worker()
+            emit(design_followups.locate(root, db, args.id, args.revision, args.target, args.anchor))
+            return 0
+        if op == "design-finish":
+            check_local_worker()
+            emit(design_followups.finish(root, db, args.id, args.revision, args.target, args.sha256, args.note))
+            return 0
         if op == "ui-source":
             import visual_external
             owner = workspace.local_path(root, args.project, directory=True) if args.project else default_project
@@ -1485,6 +1521,7 @@ def command_once(args, root, default_project, invoke, settings):
                         raise ValueError("현재 점검에 표시된 제안 ID가 필요합니다.")
             result = health.report(db)
             if args.mode == "check":
+                result["outstanding_design_changes"] = design_followups.refresh(root, db)
                 result["team_design_followup"] = [{k:e[k] for k in ("run","revision","status")} for e in team_design.inbox(db) if e["status"] not in {"로컬 원본 반영", "원본과 일치"}]
                 if ui_policy.settings(root, default_project)["mappings"]:
                     result["team_design_audit"] = design_audit.audit(root, default_project, db)
@@ -1617,7 +1654,8 @@ def command_once(args, root, default_project, invoke, settings):
                 if args.approved_revision:
                     design_master.register(db, run_id, version, owner.relative_to(root).as_posix())
                     if targets and not team_design.latest(db, run_id, version):
-                        team_design.save(db, run_id, version, "공유 여부 확인", dict(targets=targets, issue=args.issue_url))
+                        requirement = team_design.scope(root, targets, manifest.get("design_scope"), "승인판의 화면 변경")
+                        team_design.record_scope(root, db, run_id, version, targets, requirement, args.issue_url)
             projection = design_master.queue_projection(root) if args.approved_revision else None
             emit(dict(run=run_id, revision=version, path=str(target), review_scope=scope, design_master=projection,
                       captured_states=review["captured_states"]))
@@ -1940,6 +1978,7 @@ def command_once(args, root, default_project, invoke, settings):
                        state="ready", current=None, reworks=0, reason="")
             cfg = ui_policy.settings(root,root/project)
             run["ui_policy"] = {k:cfg[k] for k in ("preapproved_rules","surface_mode")}
+            run["ui_policy"]["team_scope"] = True
             if getattr(args, "ui_level", None):
                 run["ui_policy"]["minimum"] = args.ui_level
             if getattr(args, "surface_mode", None):
@@ -1956,6 +1995,11 @@ def command_once(args, root, default_project, invoke, settings):
                 run["flags"]["regression_check"] = True
             if getattr(args, "role", None):
                 run["requested_roles"] = args.role
+            pending = design_followups.refresh(root, db)
+            if pending:
+                print(f"팀 시안 미반영 {len(pending)}건 · workflow design-followups", file=sys.stderr)
+                for row in pending[:5]:
+                    print(f"  {row['status']} · {row['issue'] or row['run']} · {row['change']}", file=sys.stderr)
             if args.name != "health-check":
                 notice = health.notice(health.check(db, root, root / project))
                 if notice:
@@ -2056,7 +2100,10 @@ def command_once(args, root, default_project, invoke, settings):
                     ui_review.verify(preview, Path(run["directory"]))
                     run["ui_preview"]["status"] = "승인"
                     run["approved_ui"] = run["ui_preview"]
-                    if preview.get("design_targets"):
+                    if preview.get("design_scope"):
+                        team_design.record_scope(root, db, run["id"], preview["revision"], preview["team_targets"],
+                                                 preview["design_scope"], run.get("work_issue"))
+                    elif preview.get("design_targets"):
                         team_design.save(db, run["id"], preview["revision"], "공유 여부 확인",
                                          dict(targets=preview["design_targets"], issue=run.get("work_issue")))
                 if needs_approval and not (args.approve or revising):

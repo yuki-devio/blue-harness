@@ -157,7 +157,9 @@ def build(root, run_id, review, staging, hashes):
                     f'<a href="{side}/{quote(name)}" download>{label}</a> <code>{side}/{escape(name)}</code>'
                     for side, label in (("before", "현재 파일"), ("after", "반영할 파일"))) + '</p>'
                     '<p>이 형식은 로컬 사본을 직접 확인한 뒤 팀 도구에서 수동 반영하세요.</p>')
-            sections.append('<section><h2>' + escape(name) + '</h2>' + body + copies + '<details><summary>파일 SHA-256</summary>'
+            note = review.get("scope_notes", {}).get(name)
+            scope = '<p><strong>반영 범위</strong> · ' + escape(note) + '</p>' if note else ''
+            sections.append('<section><h2>' + escape(name) + '</h2>' + scope + body + copies + '<details><summary>파일 SHA-256</summary>'
                             '<p>현재 ' + expected + '</p><p>반영안 ' + hashes[name] + '</p></details></section>')
         html = _document(run_id, review["revision"], sections)
         proposal["html_sha256"] = ui_review.digest(html)

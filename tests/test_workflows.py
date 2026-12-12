@@ -809,6 +809,7 @@ print(json.dumps(dict(obj,id=identifier,created_at='2026-12-08T10:00:00Z')))
                      viewport=[390,844], before="before.html", after="after.html", regions=[[10,20,30,10]],
                      transitions=[dict(action="빈 값 제출", to="error")])
         spec = dict(source_files=["view.html"], capture_evidence="실제 폼의 정적 HTML", design_targets=["product/시안.md"],
+                    design_scope={"product/시안.md": dict(anchor="기존 팀 시안", change="오류 문구 변경")},
                     states=[state, dict(state, id="error", title="입력 오류", transitions=[]),
                             dict(state, id="unrelated", title="별도 화면", transitions=[])])
         self.responses(answer(flags=dict(implementation_design=False,implementation_plan=False,ui_review=True)),
@@ -905,6 +906,40 @@ print(json.dumps(dict(obj,id=identifier,created_at='2026-12-08T10:00:00Z')))
             self.assertEqual(team.read_text(), "기존 팀 시안")
         entries = json.loads(self.call("design-inbox").stdout)
         self.assertEqual(entries[0]["status"], "반영 보류")
+
+    def test_missing_team_element_keeps_issue_design_change_after_implementation(self):
+        (self.app/"view.html").write_text("<button id='pay'>결제</button>")
+        (self.docs/"시안.md").write_text("장바구니")
+        name = "product/시안.md"
+        state = dict(id="pay", title="결제", description="파란 버튼", trigger="결제 확인", kind="existing",
+                     viewport=[390,844], before="before.html", after="after.html", regions=[[5,5,10,10]], transitions=[])
+        spec = dict(source_files=["view.html"], capture_evidence="현재 결제 버튼", states=[state], design_targets=[name],
+                    design_scope={name:dict(anchor="결제 버튼", change="버튼을 파란색으로 변경", prerequisite="버튼 추가", prior_issue="#10")})
+        self.responses(answer(flags=dict(implementation_design=False,implementation_plan=False,ui_review=True)),
+                       answer(preview=spec), answer(check_ui=True))
+        pending = json.loads(self.call("start","implementation","--project","app","--task","버튼 색 변경").stdout)
+        self.responses(answer(), answer(), answer(evidence=["파란 버튼 검증"]))
+        end = json.loads(self.call("resume",pending["id"],"--approve","--request-id",pending["request_id"],"--answer","승인").stdout)
+        self.assertEqual(end["state"], "completed")
+        row, = json.loads(self.call("design-followups").stdout)
+        self.assertEqual((row["status"],row["prior_issue"]), ("선행 시안 대기","#10"))
+        (self.docs/"시안.md").write_text("장바구니와 결제 버튼")
+        ready, = json.loads(self.call("design-followups").stdout)
+        self.assertEqual(ready["status"], "내 변경 반영 가능")
+        self.assertEqual(ready["change"], "버튼을 파란색으로 변경")
+        from urllib.request import urlopen
+        server = subprocess.Popen([sys.executable, str(CLI), "dashboard", "--workspace", str(self.root), "--port", "0"],
+                                  stdout=subprocess.PIPE, text=True)
+        try:
+            base = server.stdout.readline().split(" · ")[1].strip().rstrip("/")
+            with urlopen(base + "/ui-reviews",timeout=5) as resp:
+                page = resp.read().decode()
+            for label in ("아직 팀 시안에 반영할 내 변경", "내 변경 반영 가능", "#10", "버튼을 파란색으로 변경"):
+                self.assertIn(label, page)
+        finally:
+            server.terminate()
+            server.wait(timeout=5)
+            server.stdout.close()
 
     def test_visual_change_uses_project_rule_and_requires_real_qa_capture(self):
         (self.app / "view.html").write_text("<button>닫기</button>")
