@@ -15,7 +15,8 @@ def command(*args):
     if not executable:
         wsl = sys.platform == "linux" and "microsoft" in platform.release().lower()
         executable = "orca-ide" if wsl else ("orca-dev" if os.environ.get("ORCA_DEV_REPO_ROOT") else "orca")
-    proc = subprocess.run([executable, *args, "--json"], capture_output=True, text=True, timeout=5)
+    timeout = 30 if args[:2] == ("terminal", "create") else 5
+    proc = subprocess.run([executable, *args, "--json"], capture_output=True, text=True, timeout=timeout)
     if proc.returncode:
         raise ValueError("Orca CLI 연결 또는 명령을 확인하세요.")
     reply = json.loads(proc.stdout)

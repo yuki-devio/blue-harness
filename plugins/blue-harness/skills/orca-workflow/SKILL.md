@@ -9,6 +9,26 @@ GitHub PR 생성·PR 링크 리뷰 요청은 [PR 리뷰 절차](../pr-review/SKI
 
 새 Orca 작업 또는 기존 Orca Run을 재개하는 경우 조정자는 Orca다. 한 단계에 Orca Dispatch와 로컬 워커를 중복 배정하지 않는다.
 
+### 워커 탭에서 사용자가 새 일을 맡긴 경우
+
+사용자가 현재 워커 탭에 직접 한 요청을 현재 이슈·배정과 대조한다. 현재 범위의 세부 지시는 그대로 수행한다. 다른 이슈 링크가 참고 자료로 등장한 것만으로 신규 작업을 시작하지 않는다. 현재 작업 중단·우선순위 변경은 원래 총괄에게 전달한다. 둘 중 어느 뜻인지 구분되지 않으면 한 번만 확인한다.
+
+별개 작업을 시작하라는 요청이면 “이 작업은 별도 작업으로 판단했습니다. 담당 총괄에 전달하고 여기서는 현재 작업을 이어가겠습니다”라고 안내한다. 원래 워크스페이스의 설치된 blue.py로 다음 명령을 호출한다. 요청 전문은 표준 입력이나 안전하게 인용한 한 인자로 전달한다. source 값은 현재 Orca가 배정한 실제 ID다. 대상 저장소 이슈를 특정했으면 --issue-url, 워커의 격리된 checkout에서 실행하면 workflow --workspace와 --project에 원래 워크스페이스 및 대상 프로젝트를 지정한다. 이슈 번호가 없는 별도 업무도 지원한다.
+
+```sh
+python3 "$BLUE_RUNNER" workflow --workspace "$WORKSPACE" orca-forward \
+  --source-run "$RUN" --source-task "$TASK" --source-dispatch "$DISPATCH" \
+  --project "$PROJECT" --issue-url "$ISSUE_URL" --label "$SHORT_TITLE" --request "$USER_REQUEST"
+```
+
+opened는 새 총괄 탭을 열었다는 뜻이고 accepted는 그 탭이 요청을 접수한 상태다. sent는 기존 총괄 Run의 수신함에 전달한 상태다. 총괄은 status 유형으로 전달된 사용자 요청도 수신 루프에서 읽고 처리한 뒤 ack한다. 기존 로컬 실행 또는 여러 후보가 반환되면 해당 진행 상태와 위치를 안내한다. launch_unconfirmed 또는 sending이면 탭 목록·받은편지함에서 실제 결과를 확인하고 임의로 새 탭을 중복 생성하거나 완료를 보고하지 않는다. 탭이 실제 생성되지 않았거나 접수 전에 종료됐음을 확인했으면 원래 요청과 같은 인자에 --retry-launch를 붙여 동일한 인계 번호로 복구한다. 원래 워커는 이 요청 때문에 자신의 worker_done을 보내거나 원래 작업을 중단하지 않는다.
+
+새 탭의 시작 프롬프트에 인계 번호가 있으면 설치된 blue.py의 `workflow orca-accept <인계 번호>`를 **새 탭에서** 실행한다. coordinate 결과로 받은 Run을 사용하고 “이 세션은 #5 배송 조회의 총괄입니다”처럼 담당 범위를 소개한다. 반환된 사용자 요청으로 아래의 Task 생성·실제 워커 배정·결과 감독을 수행한다. 기존 Run 재사용 결과이면 해당 Run에 연결하고 이 탭에서 추가로 Run을 만들지 않는다. 원래 개발 워크트리와 편집 파일이 겹치면 새 작업 워커의 구현은 독립 worktree에 배정한다.
+
+### 완료된 탭 정리
+
+기본 동작은 작업일지에 결과를 남기고 탭을 유지하는 것이다. “끝난 워커 탭만 닫아줘”라는 요청을 받은 총괄은 해당 Run의 task-list와 dispatch-show로 완료된 Task와 최종 결과 수신을 확인한다. 재배정됐거나 질문·승인·실행·상태 불명이면 유지한다. 사용자가 정리를 요청한 완료 워커에 한해 정확한 Dispatch ID로 `orca orchestration worker-stop --dispatch <ID> --json`을 실행하고 실제 종료 결과를 알린다. 해당 버전에서 종료된 Dispatch의 닫기를 지원하지 않으면 탭을 유지하고 수동으로 닫을 제목을 안내한다. 총괄이나 다른 Run의 창, worktree는 정리 대상에 포함하지 않는다.
+
 ### 총괄 탭과 워커 탭 이름
 
 코디네이터는 새 Orca Run을 바인딩하거나 기존 Run을 인수·재개할 때 `workflow orca-run <Run ID> --event started --task "<요청>" --tab-label "<짧은 작업명>"`을 호출한다. 담당 이슈를 확인했으면 `--issue-url <URL>`도 전달한다. 탭에는 예를 들어 **[총괄] #6 상품 등록**으로 표시된다.

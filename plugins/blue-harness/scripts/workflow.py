@@ -30,6 +30,7 @@ import workers
 import reports
 import regression
 import parallel_work
+import orca_handoff
 import runtime_layout
 import work_scope
 import style_guide
@@ -212,6 +213,7 @@ def arguments(commands):
     announce.add_argument("--parent-dispatch", help="이 배정을 유발한 실제 상위 Dispatch ID")
     announce.add_argument("--policy-decision", help="이 워커에 실제 전달한 승인된 정책")
     announce.add_argument("--issue-url", help="이 배정과 연결된 실제 작업 이슈 URL")
+    orca_handoff.arguments(actions)
     coordinator = actions.add_parser("orca-run", help="확인된 Orca Run의 시작·대기·종료 기록")
     for action in (coordinator, announce):
         action.add_argument("--tab-label", help="Orca 탭에 표시할 짧은 작업명")
@@ -1859,6 +1861,12 @@ def command_once(args, root, default_project, invoke, settings):
             key, note = issues.event_receipt(root, args.issue_url, args.label_event_id, args.comment_id)
             record_receipt(db, root, args.id, source, key, note)
             print(note)
+            return 0
+        if op in {"orca-forward", "orca-accept"}:
+            orca_handoff.table(db)
+            result = (orca_handoff.accept(db, root, args.ticket) if op == "orca-accept"
+                      else orca_handoff.submit(db, root, default_project, args, settings))
+            emit(result)
             return 0
         if op == "orca-run":
             if not args.id.strip() or not args.task.strip():
