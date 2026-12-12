@@ -46,3 +46,5 @@ ui-preview와 ui-approval 사이에 **ui-design-review**를 별도 읽기 전용
 버그 재현·회귀 기준 검사와 해당 QA를 완료 보고할 때 현재 Dispatch의 실제 Codex JSONL 또는 Claude stream-json 파일을 `announce ... --trace-file <경로>`로 전달한다. CLI가 comparisons와 실제 명령 출력을 대조하고 같은 Run의 작업 보고서 HTML을 등록한다. 외부 실행기가 호환되는 실행 기록을 제공하지 않으면 대기로 남기고 필요한 근거를 알린다.
 
 각 워커에게 brief의 verified_antipatterns와 feedback_to_check를 전달한다. 실제 Dispatch의 회고 결과는 announce에 소유 --project와 --result-file <워커 결과 JSON>을 함께 지정한다. 재작업은 --project와 auto_rework로 관찰 사유를 기록한다. 사용자 피드백은 workflow feedback orca:<Run ID> --project <프로젝트> --role <적용 역할> --note "<의견>"으로 남기고 workflow retrospective로 원문을 확인한다.
+
+시안 검증 Dispatch에 ui-import가 반환한 review_scope를 전달한다. 상태별 직접 검증이 끝나면 같은 판에 --validation-file로 ok 또는 rework 결과를 먼저 등록한다. 다음 수정판을 처음 등록할 때 하네스가 같은 Run의 직전 검증 근거를 대조한다. 실제 사용자 승인 등록은 기존 --approved-revision 절차를 따른다.

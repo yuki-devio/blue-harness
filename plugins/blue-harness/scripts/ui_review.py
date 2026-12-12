@@ -107,6 +107,8 @@ def render(directory, source, issue=""):
     ids = [required(s, "id") for s in states]
     if len(set(ids)) != len(ids) or not all(re.fullmatch(r"[A-Za-z0-9_-]+", key) for key in ids):
         raise ValueError("화면 상태마다 고유한 영문·숫자 ID가 필요합니다.")
+    state_index = {}
+    pixel_states = []
     sections = []
     for state in states:
         key = state["id"]
@@ -118,6 +120,7 @@ def render(directory, source, issue=""):
         boxes = state.get("regions")
         if not isinstance(boxes, list) or not boxes:
             raise ValueError("각 시안의 수정 범위를 regions에 표시하세요.")
+        before = b""
         if kind == "existing":
             before, original_size = capture(directory, required(state, "before"), state.get("viewport"))
             receipt_name = str(Path(state["before"]).with_suffix(".capture.json"))
@@ -125,10 +128,13 @@ def render(directory, source, issue=""):
             if not isinstance(receipt, dict) or receipt.get("source") != str(source) or receipt.get("sha256") != digest(before):
                 raise ValueError("기존 화면의 소스 위치 또는 캡처 근거가 일치하지 않습니다.")
             files_at_capture = receipt.get("files")
-            if not isinstance(files_at_capture, dict) or not files_at_capture or any(
-                    digest(local_file(source, name).read_bytes()) != sha for name, sha in files_at_capture.items()):
-                raise ValueError("기존 화면 캡처 이후 소스가 바뀌었거나 근거 파일이 빠졌습니다.")
-            hashes.update(files_at_capture)
+            if not isinstance(files_at_capture, dict) or not files_at_capture:
+                raise ValueError("기존 화면 캡처의 근거 파일이 빠졌습니다.")
+            for name, sha in files_at_capture.items():
+                if name not in hashes:
+                    hashes[name] = digest(local_file(source, name).read_bytes())
+                if hashes[name] != sha:
+                    raise ValueError("기존 화면 캡처 이후 소스가 바뀌었습니다.")
             if original_size != size:
                 raise ValueError("같은 기기·뷰포트와 배율로 기존 화면과 시안을 캡처하세요.")
             left = figure(before, "현재 화면", state.get("before_regions", []), original_size)
@@ -149,6 +155,10 @@ def render(directory, source, issue=""):
         sections.append(f'<section id="{key}"><h2>{title}</h2><p>{description}</p><p>진입 동작 · {trigger}</p>'
                         + '<div class="pair">' + left + figure(proposed, "변경 시안", boxes, size) + '</div>'
                         + ('<ul>' + ''.join(links) + '</ul>' if links else '<p>이 흐름의 종료 상태</p>') + '</section>')
+        if proposed.startswith(b"\x89PNG") and (kind == "new" or before.startswith(b"\x89PNG")):
+            pixel_states.append(key)
+        state_index[key] = dict(signature=digest(sections[-1].encode()),
+                                targets=[edge["to"] for edge in transitions])
     nav = ' · '.join(f'<a href="#{s["id"]}">{escape(s["title"])}</a>' for s in states)
     style = ('*{box-sizing:border-box}body{font:16px/1.5 system-ui;margin:2vw;color:#182135}section{padding:20px 0;border-top:1px solid #aaa}'
              '.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}figure{margin:0;background:#f3f5f8;padding:8px}'
@@ -163,7 +173,13 @@ def render(directory, source, issue=""):
     with tempfile.NamedTemporaryFile(dir=directory, delete=False) as stream:
         stream.write(board)
     Path(stream.name).replace(path)
-    return dict(path=str(path), revision=digest(board), source_files=hashes, states=ids)
+    review = dict(path=str(path), revision=digest(board), source_files=hashes, states=ids,
+                  state_index=state_index, source_root=str(source), captured_states=pixel_states)
+    # Standalone renderers and the workflow must refer to the same final board.
+    with tempfile.NamedTemporaryFile(dir=directory, mode="w", encoding="utf-8", delete=False) as receipt:
+        json.dump(review, receipt, ensure_ascii=False)
+    Path(receipt.name).replace(directory / "comparison-result.json")
+    return review
 
 
 def verify_board(review):
@@ -179,15 +195,64 @@ def verify(review, source):
             raise ValueError("검토 중 화면 원본이 바뀌었습니다. 수정 요청으로 다시 캡처하세요.")
 
 
-def validation(result, preview, guide, root):
+def review_scope(preview, guide, previous):
+    """Only independent checks from the immediately preceding revision can be inherited."""
+    states = preview["states"]
+    full = dict(mode="full", required=states)
+    if not previous or not preview.get("state_index"):
+        return full
+    current = preview["state_index"]
+    old = previous.get("state_index", {})
+    checks = previous.get("checks", {})
+    if (not old or set(old) != set(checks) or set(current) != set(states)
+            or previous.get("source_root") != preview.get("source_root")
+            or previous.get("source_files") != preview.get("source_files")
+            or previous.get("guide_revision") != guide["revision"]):
+        return full
+    changed = {key for key in old.keys() | current.keys() if old.get(key) != current.get(key)}
+    changed.update(item["state"] for item in previous["findings"])
+    if not changed:
+        # A user can request an interaction change that isn't visible in still captures.
+        return full
+    affected = set(changed)
+    for graph in (old, current):
+        for origin, node in graph.items():
+            targets = node["targets"]
+            if origin in changed:
+                affected.update(targets)
+            if changed.intersection(targets):
+                affected.add(origin)
+    required_states = [key for key in states if key in affected]
+    if not required_states or len(required_states) == len(states):
+        return full
+    return dict(mode="incremental", previous_revision=previous["revision"], required=required_states)
+
+
+def prior_validation(db, run_id, version):
+    import reports
+    row = db.execute("""SELECT v.report, u.revision, u.status FROM ui_reviews u LEFT JOIN ui_validations v
+        ON v.run=u.run AND v.version=u.version WHERE u.run=? AND u.rowid < COALESCE(
+        (SELECT rowid FROM ui_reviews WHERE run=? AND version=?), 9223372036854775807)
+        ORDER BY u.rowid DESC LIMIT 1""", (run_id, run_id, version)).fetchone()
+    if not row or not row[0] or row[2] == "취소":
+        return None
+    data = json.loads(row[0])
+    if "document" in data:
+        data = reports.load(reports.directory(db), data["document"])[1]["validation"]
+    return data if data.get("revision") == row[1] else None
+
+
+def validation(result, preview, guide, root, previous=None):
     from urllib.parse import urlsplit
     data = result.get("validation")
     if not isinstance(data, dict) or data.get("revision") != preview["revision"] or data.get("guide_revision") != guide["revision"]:
         raise ValueError("현재 시안과 스타일 가이드 판에 대응하는 독립 검증 결과가 필요합니다.")
     checks = data.get("checks")
-    if not isinstance(checks, dict) or set(checks) != set(preview["states"]):
-        raise ValueError("모든 화면 상태에 대한 독립 검증 근거가 필요합니다.")
-    for state in preview["states"]:
+    scope = review_scope(preview, guide, previous)
+    states = set(preview["states"])
+    if not isinstance(checks, dict) or not set(scope["required"]) <= checks.keys() <= states:
+        raise ValueError("필수 화면 상태에 대한 독립 검증 근거가 필요합니다.")
+    for state in checks:
         required(checks, state)
     refs = data.get("comparisons")
     if not isinstance(refs, list) or not refs:
@@ -207,7 +272,12 @@ def validation(result, preview, guide, root):
             raise ValueError("지적 대상 화면 상태를 확인하세요.")
         required(finding, "problem")
         required(finding, "fix")
-    return data
+    inherited = [key for key in preview["states"] if key not in checks]
+    merged = {key: previous["checks"][key] for key in inherited}
+    merged.update(checks)
+    return dict(data, checks=merged, scope=dict(scope, inherited=inherited),
+                state_index=preview.get("state_index", {}), source_root=preview.get("source_root"),
+                source_files=preview["source_files"])
 
 
 def design_candidates(root):

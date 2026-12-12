@@ -579,7 +579,10 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
             k: guide[k] for k in ("project", "path", "revision")}
     if step["id"] == "ui-design-review":
         ui_review.verify(run["ui_preview"], folder)
-        context["ui_preview"] = run["ui_preview"]
+        preview = run["ui_preview"]
+        previous_validation = ui_review.prior_validation(db, run["id"], preview["version"])
+        context["ui_preview"] = {k: v for k, v in preview.items() if k not in {"state_index", "validation"}}
+        context["review_scope"] = ui_review.review_scope(preview, guide, previous_validation)
     if role == "harness-auditor":
         health.check(db, root, owner, full=True)
         context["health"] = health.report(db)
@@ -594,6 +597,10 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
         if step["id"] == "ui-sync":
             ui_review.stage_targets(root, run["approved_ui"], worker_directory)
         else:
+            if run.get("ui_preview"):
+                previous_preview = run["ui_preview"]
+                context["previous_preview"] = {k: previous_preview[k] for k in ("path", "revision", "states")}
+                context["previous_preview"]["findings"] = previous_preview.get("validation", {}).get("findings", [])
             context["ownership_file"] = str(workspace.state_dir(root) / "ownership.json")
             context["design_candidates"] = ui_review.design_candidates(root)
     if run.get("approved_ui"):
@@ -736,7 +743,7 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
                       guide_revision=context["style_guide"]["revision"], version=worker_directory.name, status="검증 대기")
         result["ui_preview"] = review
     if step["id"] == "ui-design-review" and result["status"] in ("ok", "rework"):
-        ui_review.validation(result, run["ui_preview"], context["style_guide"], root)
+        result["validation"] = ui_review.validation(result, preview, guide, root, previous_validation)
     if step["id"] == "ui-sync" and result["status"] == "ok":
         targets = run["approved_ui"]["design_targets"]
         result["sync"] = dict(directory=str(worker_directory), hashes={
@@ -1199,18 +1206,21 @@ def command_once(args, root, default_project, invoke, settings):
             version = review["revision"]
             if args.approved_revision and args.approved_revision != version:
                 raise ValueError("사용자가 검토한 화면과 가져오는 판이 다릅니다.")
-            if args.approved_revision:
-                if not args.validation_file:
-                    raise ValueError("승인 등록에는 독립 검증 워커의 --validation-file이 필요합니다.")
+            guide_owner = default_project
+            if getattr(args, "project", None):
+                guide_owner = workspace.local_path(root, args.project, directory=True)
+            elif root == args.source.resolve() or root in args.source.resolve().parents:
+                guide_owner = args.source.resolve()
+            guide = style_guide.context(root, guide_owner)
+            previous = ui_review.prior_validation(db, run_id, version)
+            scope = ui_review.review_scope(review, guide, previous)
+            if args.approved_revision and not args.validation_file:
+                raise ValueError("승인 등록에는 독립 검증 워커의 --validation-file이 필요합니다.")
+            if args.validation_file:
                 report = workspace.read_object(args.validation_file)
-                if report.get("status") != "ok":
+                if report.get("status") not in ("ok", "rework") or args.approved_revision and report["status"] != "ok":
                     raise ValueError("시안 검증을 통과한 판만 승인 등록할 수 있습니다.")
-                guide_owner = default_project
-                if getattr(args, "project", None):
-                    guide_owner = workspace.local_path(root, args.project, directory=True)
-                elif root == args.source.resolve() or root in args.source.resolve().parents:
-                    guide_owner = args.source.resolve()
-                ui_review.validation(report, review, style_guide.context(root, guide_owner), root)
+                report["validation"] = ui_review.validation(report, review, guide, root, previous)
             archive = workspace.state_dir(root) / "runtime/ui-reviews"
             target = archive / hashlib.sha256(run_id.encode()).hexdigest() / version / "comparison.html"
             if target.resolve() != target:
@@ -1221,16 +1231,24 @@ def command_once(args, root, default_project, invoke, settings):
                 out.write(data)
             Path(out.name).replace(target)
             status = "승인" if args.approved_revision else "검토 대기"
+            if args.validation_file and report["status"] == "rework":
+                status = "검증 수정 요청"
             with db:
-                if args.approved_revision:
+                if args.validation_file:
+                    existing = db.execute("SELECT status FROM ui_reviews WHERE run=? AND version=?",
+                                          (run_id, version)).fetchone()
+                    if existing and existing[0] == "승인" and report["status"] != "ok":
+                        raise ValueError("승인 후 수정 지적은 새 판과 함께 등록하세요.")
                     db.execute("INSERT OR REPLACE INTO ui_validations VALUES(?,?,?)",
                                (run_id, version, json.dumps({"document": reports.pack_validation(db, run_id, report["validation"])})))
                 if args.issue_url:
                     store_run_issue(db, run_id, args.issue_url, "assigned")
                 db.execute("""INSERT INTO ui_reviews VALUES(?,?,?,?,?) ON CONFLICT(run, version)
-                           DO UPDATE SET status=CASE WHEN excluded.status='승인' THEN excluded.status ELSE ui_reviews.status END""",
-                           (run_id,version,version,str(target.relative_to(archive)),status))
-            emit(dict(run=run_id, revision=version, path=str(target)))
+                           DO UPDATE SET status=CASE WHEN excluded.status='승인' OR ui_reviews.status!='승인' AND ?
+                           THEN excluded.status ELSE ui_reviews.status END""",
+                           (run_id,version,version,str(target.relative_to(archive)),status,bool(args.validation_file)))
+            emit(dict(run=run_id, revision=version, path=str(target), review_scope=scope,
+                      captured_states=review["captured_states"]))
             return 0
         if op in {"feedback", "retrospective"}:
             check_local_worker()

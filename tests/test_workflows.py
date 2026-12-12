@@ -57,7 +57,7 @@ if "preview" in item:
 if item.pop("check_ui", False):
     preview = context["ui_preview"]
     item["validation"] = dict(revision=preview["revision"], guide_revision=context["style_guide"]["revision"],
-        checks={k:"원본과 변경 후 입력 상태 비교" for k in preview["states"]},
+        checks={k:"원본과 변경 후 입력 상태 비교" for k in context["review_scope"]["required"]},
         comparisons=[dict(service="GOV.UK", source="https://design-system.service.gov.uk/components/text-input/", observation="오류를 입력 위에 배치한다.")],
         findings=[dict(state="error", problem="오류 상태에서 버튼과 겹침", fix="그룹 간격 토큰 적용")] if item["status"] == "rework" else [])
 if "sync_file" in item:
@@ -652,6 +652,48 @@ print(json.dumps(dict(obj,id=identifier,created_at='2026-12-08T10:00:00Z')))
         context = json.loads(self.trace.read_text().splitlines()[-1])[2]
         self.assertEqual(context["verified_antipatterns"][0]["prevention"], lesson["prevention"])
 
+    def test_orca_delta_checks_both_ends_and_rejects_missing_checks(self):
+        folder = self.root.parent / "preview"
+        folder.mkdir()
+        source = self.app / "view.html"
+        source.write_text("<p>source</p>")
+        spec = dict(source_files=["view.html"], capture_evidence="fixture", states=[])
+        for key, target in [("list", "edit"), ("edit", "done"), ("done", ""), ("other", "")]:
+            (folder / (key+".html")).write_text("<p>"+key+"</p>")
+            spec["states"].append(dict(id=key, title=key, description=key, trigger="open", kind="new",
+                                       viewport=[360, 720], after=key+".html", regions=[[1,1,20,10]],
+                                       transitions=[dict(to=target, action="open")] if target else []))
+        manifest = folder / "screens.json"
+        manifest.write_text(json.dumps(spec))
+        args = ["ui-import", "--source", str(self.app), "--directory", str(folder), "--run-id", "delta"]
+        first = json.loads(self.call(*args).stdout)
+        self.assertEqual(first["review_scope"]["mode"], "full")
+        guide = json.loads(self.call("brief", "ui-review", "--step", "ui-design-review", "--project", "app").stdout)
+        report = dict(status="rework", validation=dict(revision=first["revision"],
+                      guide_revision=guide["style_guide"]["revision"], checks={s["id"]: "observed" for s in spec["states"]},
+                      comparisons=[dict(service="GOV.UK", source="https://design-system.service.gov.uk/", observation="layout")],
+                      findings=[dict(state="edit", problem="spacing", fix="align")]))
+        path = folder / "review.json"
+        path.write_text(json.dumps(report))
+        self.call(*args, "--validation-file", str(path))
+        (folder / "edit.html").write_text("<p>edited</p>")
+        second = json.loads(self.call(*args).stdout)
+        self.assertEqual(second["review_scope"]["required"], ["list", "edit", "done"])
+        report.update(status="ok")
+        report["validation"].update(revision=second["revision"], findings=[], checks={"edit":"fixed"})
+        path.write_text(json.dumps(report))
+        self.assertNotEqual(self.call(*args, "--validation-file", str(path), check=False).returncode, 0)
+        report["validation"]["checks"].update(list="opened", done="returned")
+        path.write_text(json.dumps(report))
+        self.call(*args, "--validation-file", str(path), "--approved-revision", second["revision"])
+        rows = json.loads(self.call("ui-reviews").stdout)
+        self.assertEqual(rows[0]["validation"]["scope"]["inherited"], ["other"])
+        source.write_text("<p>new global source</p>")
+        self.assertEqual(json.loads(self.call(*args).stdout)["review_scope"]["mode"], "full")
+        spec["states"][0]["transitions"][0]["to"] = "missing"
+        manifest.write_text(json.dumps(spec))
+        self.assertNotEqual(self.call(*args, check=False).returncode, 0)
+
     def test_ui_comparison_approval_revision_and_optional_team_sync(self):
         self.app.joinpath("view.html").write_text('<!doctype html><link rel="stylesheet" href="view.css"><p>입력</p>')
         self.app.joinpath("view.css").write_text("p{color:blue}")
@@ -661,13 +703,17 @@ print(json.dumps(dict(obj,id=identifier,created_at='2026-12-08T10:00:00Z')))
                      viewport=[390,844], before="before.html", after="after.html", regions=[[10,20,30,10]],
                      transitions=[dict(action="빈 값 제출", to="error")])
         spec = dict(source_files=["view.html"], capture_evidence="실제 폼의 정적 HTML", design_targets=["product/시안.md"],
-                    states=[state, dict(state, id="error", title="입력 오류", transitions=[])])
+                    states=[state, dict(state, id="error", title="입력 오류", transitions=[]),
+                            dict(state, id="unrelated", title="별도 화면", transitions=[])])
         self.responses(answer(flags=dict(implementation_design=False,implementation_plan=False,ui_review=True)),
                        answer(preview=spec), answer("rework", check_ui=True), answer(preview=spec), answer(check_ui=True))
         res = json.loads(self.call("start", "implementation", "--project", "app", "--task", "필수값 추가",
                                    "--issue-url", "https://github.com/demo/app/issues/12").stdout)
         rid = res["id"]
         first = res["ui_preview"]
+        self.assertEqual(first["validation"]["scope"]["required"], ["form", "error"])
+        self.assertEqual(first["validation"]["scope"]["inherited"], ["unrelated"])
+        self.assertIn("unrelated", first["validation"]["checks"])
         pending = json.loads(self.call("continue-issue","https://github.com/demo/app/issues/12").stdout)
         self.assertEqual((pending["id"], pending["request_id"], pending["next_action"]),
                          (rid, res["request_id"], "answer_question"))

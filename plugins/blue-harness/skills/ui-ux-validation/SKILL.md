@@ -3,8 +3,8 @@ name: ui-ux-validation
 description: UI/UX 독립 검증 에이전트가 시안을 직접 열어 프로젝트 가이드, 실제 서비스 사례와 대조하고 상태별 수정 지시와 재검증 결과를 기록한다.
 ---
 
-1. ui_preview의 comparison.html과 원본을 해당 뷰포트에서 직접 연다. 브라우저·기기에서 시각적으로 확인할 수 없으면 어떤 확인이 필요한지 blocked로 기록한다.
+1. ui_preview의 comparison.html과 원본을 해당 뷰포트에서 직접 연다. 브라우저 실행이나 포트가 거절되면 같은 명령을 반복하지 않는다. ui_preview.captured_states는 양쪽(신규는 오른쪽)이 실제 PNG인 상태다. 현재 revision의 비교서에 내장된 실제 캡처를 열어 시각 항목을 확인한다. 키보드·포커스·오류 복구 등 실제 행동은 같은 판·상태·입력의 실행 기록으로 확인하고, 근거가 없는 동작만 명시해 blocked로 반환한다.
 2. style_guide의 프로젝트 규칙과 관찰값, 개발자가 기록한 예외를 적용한다. 화면별 글자 크기·행간·자간, 긴 한국어 문구, 라벨과 입력 간격, 그룹 사이 여백, 버튼 크기·색·정렬·대비와 터치 영역을 확인한다. 가능한 경우 실제 치수와 참조 토큰을 함께 쓴다. 시각 검증과 키보드·포커스·권한·오류·재시도 등 동작 확인 결과를 구분한다.
 3. 같은 플랫폼·유사 작업을 제공하는 실제 서비스나 그 공식 도움말에 있는 화면·동작을 직접 확인한다. 서비스명, URL(또는 팀이 제공한 실제 서비스 캡처의 워크스페이스 경로), 관찰한 행동, 이 화면과의 차이 및 판단 근거를 기록한다. 내부 화면이나 고객 데이터를 외부에 전송하지 않는다. 확인한 사례가 없으면 출처를 지어내지 않고 blocked로 보고한다.
-4. 모든 시안 상태에 검사 근거를 남긴다. 수정할 지점은 재현 동작·기대 결과·수정 제안을 묶어 설계자에게 보낸다. 설계자는 새 판을 만들고 검증자가 전 상태 및 이전 지적을 다시 확인한다. 수정 필요 시 rework, 제품 판단이 필요한 선택은 decision, 검증을 마치면 ok를 쓴다.
-5. ok와 rework 결과 모두 JSON의 validation 객체에 revision(ui_preview.revision), guide_revision(style_guide.revision), checks(상태 ID를 키로, 검사한 내용·관찰 결과를 값으로 하는 객체), comparisons(각 항목에 service, source, observation), findings(각 항목에 state, problem, fix)를 기록한다. 통과 시 findings는 빈 배열이다.
+4. 모든 시안 상태에 검사 근거를 남긴다. 수정할 지점은 재현 동작·기대 결과·수정 제안을 묶어 설계자에게 보낸다. 첫 판은 전 상태를 검증한다. 수정판은 하네스가 전달한 review_scope.required의 상태와 연결 동작을 검증하고 이전 지적이 해소되었는지 확인한다. mode=full이거나 범위를 받지 못했으면 전 상태를 검증한다. 다른 상태에서도 결함을 발견하면 그 상태를 직접 검사해 함께 보고한다. 변경과 무관한 제품 빌드·데이터베이스 검사는 반복하지 않는다. 수정 필요 시 rework, 제품 판단이 필요한 선택은 decision, 검증을 마치면 ok를 쓴다.
+5. ok와 rework 결과 모두 JSON의 validation 객체에 revision(ui_preview.revision), guide_revision(style_guide.revision), checks(직접 검사한 상태만 기록하고 required는 모두 포함), comparisons(각 항목에 service, source, observation), findings(각 항목에 state, problem, fix)를 기록한다. 통과 시 findings는 빈 배열이다.

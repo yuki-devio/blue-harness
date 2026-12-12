@@ -13,7 +13,7 @@
       "id": "ui-design-review",
       "agent": "ui-ux-reviewer",
       "skill": "ui-ux-validation",
-      "task": "현재 판의 모든 상태를 직접 열고 스타일 가이드와 유사 서비스의 실제 화면·흐름을 대조한다. 위치·간격·동작 결함을 설계자에게 전달하고 새 판을 재검증한다.",
+      "task": "첫 판은 모든 상태를, 수정판은 review_scope.required와 연결 동작을 직접 확인하고 스타일 가이드와 유사 서비스의 실제 화면·흐름을 대조한다. 위치·간격·동작 결함을 설계자에게 전달하고 새 판을 재검증한다.",
       "when": "ui_review",
       "readonly": true,
       "retry": "ui-preview"

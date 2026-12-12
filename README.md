@@ -431,6 +431,8 @@ python3 "$BLUE_RUNNER" run reviewer --runtime codex --task 'HEAD와 작업 트�
 
 `python3 -m unittest discover -s tests`는 임시 Git 프로젝트에서 실행기 선택, 실제 자식 프로세스로의 인자·입력 전달, 실패 전파, 에이전트 등록 시 충돌 보존을 검사한다. 워크플로우의 분기·재개·검토 및 QA, 단계 관찰, Orca 워커 지침 생성도 검증한다. 테스트에서는 모델과 macOS 알림 발송기를 로컬 대역으로 대체한다. 매니페스트는 `claude plugin validate --strict .` 및 `claude plugin validate --strict plugins/blue-harness`로 검사한다.
 
+수정 시안은 첫 판의 독립 검증 기록을 이어받는다. 하네스가 모든 캡처와 전이 링크를 검사하고 독립 검증자에게 변경한 상태, 이전 지적, 들어오고 나가는 인접 상태를 배정한다. 상태별 보고서는 직접 점검한 항목과 이전 판에서 이어받은 근거를 표시한다. 원본이나 가이드가 달라졌거나 이전 검증 자료가 없는 경우 전체 검증한다. 브라우저 실행이 제한되면 해당 판의 실제 캡처와 행동 기록을 활용하고, 근거가 부족한 동작을 표시한다.
+
 ## 이슈별 담당 범위와 검증 보고서
 
 담당 범위는 실행마다 결정한다. 예를 들어 `workflow start implementation --project web --issue-url <URL> --role frontend --task "웹 담당 구현"`은 확정된 API를 소비하는 웹 작업을 배정한다. 풀스택 담당이면 `--role all`을 사용한다. 실제로 변경할 역할만 배정하며, 역할을 생략하면 이슈 라벨·이번 요청·프로젝트 규칙을 확인한다. 프로젝트 고유 라벨은 소유 프로젝트의 `.blue-harness/role-labels.json`에 `{"team:web":"frontend","server":"backend","iOS":"app"}`처럼 연결한다. 기본 매핑을 끄는 값은 `null`이다.
