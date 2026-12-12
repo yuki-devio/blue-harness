@@ -9,6 +9,12 @@ GitHub PR 생성·PR 링크 리뷰 요청은 [PR 리뷰 절차](../pr-review/SKI
 
 새 Orca 작업 또는 기존 Orca Run을 재개하는 경우 조정자는 Orca다. 한 단계에 Orca Dispatch와 로컬 워커를 중복 배정하지 않는다.
 
+### 총괄 탭과 워커 탭 이름
+
+코디네이터는 새 Orca Run을 바인딩하거나 기존 Run을 인수·재개할 때 `workflow orca-run <Run ID> --event started --task "<요청>" --tab-label "<짧은 작업명>"`을 호출한다. 담당 이슈를 확인했으면 `--issue-url <URL>`도 전달한다. 탭에는 예를 들어 **[총괄] #6 상품 등록**으로 표시된다.
+
+실제 워커 배정 직후와 기존 활성 Dispatch를 다시 연결할 때 started 알림에 `--run-id <Run ID> --dispatch <Dispatch ID> --orca-task-id <Task ID> --tab-label "<해당 워커가 맡은 작업명>"`을 항상 포함한다. 구현 워커는 --role에 frontend, backend, app 중 실제 배정된 담당 값을 사용한다. 동일 역할의 병렬 워커는 ‘사진 첨부’, ‘배송 옵션’처럼 각자 맡은 흐름으로 구분한다. 여러 이슈를 아우르는 Run에서는 개별 배정에 확인된 이슈 URL을 전달한다. 제목에는 사용자에게 공개할 짧은 업무명만 쓴다. 예시는 **[UI/UX 설계] #6 사진 첨부**, **[리뷰] #6 결제 검토**다. 제목 적용이 보류되면 기존 작업 배정과 인계를 계속한다. 개별 탭을 식별할 수 없는 경우 포커스된 탭을 임의로 바꾸지 않는다.
+
 1. 이 컴퓨터에 설치된 Orca `orchestration` 스킬 및 CLI 버전에 맞는 가이드를 읽고 실제 runtime·Run·Task·Dispatch 상태를 확인한다. 현재 세션이 유효한 worker Dispatch라면 배정된 단계만 직접 수행하고 해당 Dispatch로 결과를 반환한다. 오케스트레이션 연결이 불가능하면 구체적인 오류를 보고한다.
 2. 코디네이터는 업무 흐름을 정하고 이 스킬 기준 `../../scripts/blue.py workflow show <이름>`으로 단계와 조건을 읽는다. 예를 들어 “Orca 오케스트레이션으로 환불 정책 수정해줘”는 policy-change다. `policy-target --topic <실제 키>`로 원본 프로젝트를 확인한다.
 3. Orca Run을 생성하거나 기존 Run에 바인딩한다. 실행할 각 단계에 `workflow brief <이름> --step <id> --host <현재 CLI>`를 사용한다. 정책 단계는 같은 `--topic`을 전달한다. 결과의 역할, 스킬 본문, common_instructions, project_rules, runtime, working_directory와 사용자 요청, 분석자가 선별한 handoff(관련 파일·조건·검사), 직전 단계의 판단 및 필요한 근거 위치를 Orca Task spec에 전달한다. 별도 worktree에 있다면 `workflow --workspace <초기화한 폴더> brief ...`로 조회한다. 프로젝트의 정확한 기존 Orca worktree·폴더를 확인한다. 등록된 원본 경로를 소유 저장소 기준 상대 경로로 환산해 워커의 실제 worktree 안에서 같은 파일을 가리키는지 확인한다. 새 작업 트리는 사용자가 원하거나 실제 충돌로 분리가 필요할 때만 만든다.

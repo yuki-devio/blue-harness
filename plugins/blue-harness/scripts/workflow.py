@@ -213,6 +213,9 @@ def arguments(commands):
     announce.add_argument("--policy-decision", help="이 워커에 실제 전달한 승인된 정책")
     announce.add_argument("--issue-url", help="이 배정과 연결된 실제 작업 이슈 URL")
     coordinator = actions.add_parser("orca-run", help="확인된 Orca Run의 시작·대기·종료 기록")
+    for action in (coordinator, announce):
+        action.add_argument("--tab-label", help="Orca 탭에 표시할 짧은 작업명")
+    announce.add_argument("--orca-task-id", help="현재 Dispatch의 실제 Orca Task ID")
     coordinator.add_argument("id")
     coordinator.add_argument("--event", required=True, choices=["started", "waiting", "approval_required", "completed", "failed"])
     coordinator.add_argument("--task", required=True, help="이 Run의 작업 제목 또는 요청")
@@ -1879,6 +1882,9 @@ def command_once(args, root, default_project, invoke, settings):
                     knowledge.retrospective(db, run_id)
                 activity.external_event(db, run_id, "Orca", message)
             activity.refresh_document(db, root, run_id)
+            if args.event == "started" and args.tab_label:
+                import orca_tabs
+                orca_tabs.apply(args.id, args.tab_label, args.issue_url)
             return 0
         if op == "announce":
             defined = [ROUTE] if args.name == "auto" else steps(args.name)
@@ -1967,6 +1973,11 @@ def command_once(args, root, default_project, invoke, settings):
                                        step["agent"])
                 activity.external_event(db, run_id, args.name, message)
             activity.refresh_document(db, root, run_id)
+            if args.event == "started" and args.run_id and args.tab_label:
+                import orca_tabs
+                issue = db.execute("SELECT number FROM run_issues WHERE run=?", (run_id,)).fetchone()
+                orca_tabs.apply(args.run_id, args.tab_label, args.issue_url or (str(issue[0]) if issue else None),
+                                task_id=args.orca_task_id, dispatch_id=args.dispatch, role=step["agent"])
             if sys.platform == "darwin" and notifications(db):
                 desktop_notice(state + " · " + step["agent"])
             return 0

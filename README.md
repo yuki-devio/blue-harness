@@ -244,6 +244,8 @@ GitHub 게시에는 대상 저장소에 댓글을 쓸 수 있는 GitHub CLI 로�
 프로젝트의 `REVIEW.md`, 기존 `roles.reviewer`와 PR 전용 `roles.pr-reviewer`, `skills.pr-review` 지침을 적용한다. 실행기는 이번 요청의 `--runtime`, `agents.pr-reviewer`, `agents.reviewer`, 현재 호스트, 프로젝트 기본값 순으로 선택한다.
 
 
+Orca에서 Blue Harness 업무를 맡기면 실제 Run과 Dispatch에 연결된 탭에 `[총괄] #6 상품 등록`, `[UI/UX 설계] #6 사진 첨부`, `[리뷰] #6 결제 검토`처럼 역할과 작업명을 표시한다. 전체 작업 지시와 시안 수정 의견은 총괄 탭에 전달한다. 한 탭을 여러 터미널이 공유하거나 배정이 만료되면 기존 제목을 유지한다.
+
 ## 작업별 폴더와 병렬 UI 설계
 
 사용하는 워크스페이스의 `.blue-harness/runtime/tasks/<실행 ID>/README.md`가 작업의 시작점이다. 담당 GitHub 이슈, 작업일지, 검토 보고서, 시안 판별 링크를 이곳에서 찾을 수 있다. 등록된 이슈는 같은 묶음 아래 `by-issue/<소유자>/<저장소>/<번호>/`에서도 실행별로 열 수 있다. `artifacts/`에는 그 작업의 로그·캡처를 두고, `ui/<판>/`에서는 승인용 `comparison.html`과 병렬 설계한 경우의 `draft.pen`을 연다. 같은 Run을 재개하면 같은 폴더를 사용한다. 시안은 판별로 보존하며 기존 저장소의 파일과 위치를 연결해 중복 저장을 줄인다. 대시보드 작업 상세에도 폴더 경로가 표시된다.

@@ -7,7 +7,9 @@ description: Blue Harness 세션에서 새 요청, 기존 실행의 후속 지�
 
 새 업무에서 사용자가 흐름을 지정했거나 정책 편집, PR 생성·PR 리뷰, 단일 역할 호출처럼 목적이 분명하면 해당 policy, pr-review, route 또는 deliver 스킬로 바로 연결한다. 분류가 필요한 새 로컬 업무만 deliver의 `workflow start auto`에서 router에 맡긴다. 하나의 결정 답변으로 별도의 신규 구현 실행을 열지 않는다. 특정 PR의 리뷰를 명시하면 pr-review 스킬의 리뷰 경로로 배정한다. PR 생성은 같은 스킬의 생성 요약 경로를 사용한다. 작업 자료로 첨부한 PR 링크는 해당 작업의 참고 자료로 전달한다.
 
-사용자가 Orca를 지정했거나 현재 Orca Run에서 조정 중이면 설치된 orchestration 스킬과 orca-workflow를 사용한다. 실제 Run·Task·Dispatch 관계로 단계를 연결한다. 구현을 막는 정책 결정은 원래 Run에 기록하고 정책 영향 분석·원본 수정·관련 명세·리뷰, 연결된 기존 이슈의 결정 댓글, 개발 에이전트 재작업·코드 리뷰·QA 순서로 배정한다. 정책·이슈 단계가 실패하면 그 단계에서 이어 간다.
+Orca 관리 터미널에서 사용자가 Blue Harness에 새 업무의 작업 분배를 맡기면 설치된 Orca 가이드로 현재 세션의 연결을 확인하고 Orca 코디네이터 경로를 사용한다. 현재 세션이 이미 워커 Dispatch이면 그 배정만 수행한다. 사용자가 로컬 실행을 지정했거나 같은 이슈의 기존 로컬 Run을 재개할 때는 해당 로컬 경로를 유지한다.
+
+사용자가 Orca를 지정했거나 현재 Orca Run에서 조정 중이면 설치된 orchestration 스킬과 orca-workflow를 사용한다. Run 연결과 워커 배정 때 orca-workflow의 탭 이름 절차를 적용한다. 실제 Run·Task·Dispatch 관계로 단계를 연결한다. 구현을 막는 정책 결정은 원래 Run에 기록하고 정책 영향 분석·원본 수정·관련 명세·리뷰, 연결된 기존 이슈의 결정 댓글, 개발 에이전트 재작업·코드 리뷰·QA 순서로 배정한다. 정책·이슈 단계가 실패하면 그 단계에서 이어 간다.
 
 로컬에서는 기존 작업 이슈를 `workflow start ... --issue-url <확인한 이슈 URL>`로 연결한다. 정책 변경 승인에는 같은 ID에 `workflow resume <ID> --approve --policy-change --topic <등록 키> --answer <승인된 결정>`을 호출한다. 이슈를 나중에 확인했으면 같은 resume에 --issue-url을 전달한다. 단순 구현 선택은 --policy-change 없이 기존 대기 단계로 전달한다. 모호한 새 정책·소유 원본은 사용자 결정으로 남긴다.
 
