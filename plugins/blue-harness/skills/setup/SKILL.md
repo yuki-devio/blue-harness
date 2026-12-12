@@ -22,3 +22,5 @@ description: Blue Harness의 프로젝트별 기획·정책·설계·구현·리
 1. 기존 규칙과 팀 문서를 읽고 적용 범위를 고른다. 프로젝트 전체는 common, 특정 업무 흐름은 workflows, 역할은 roles, 절차는 skills, 한 흐름의 한 단계는 steps와 `워크플로우/단계` 이름을 쓴다. 워크플로우 이름과 단계는 `workflow list/show`로 확인한다.
 2. 지침 본문은 instructions 배열로 쓰거나 instruction_files에 팀 규칙 파일의 프로젝트 상대 경로를 등록한다. reviewer는 기존 REVIEW.md를 자동으로 읽는다. 출력 양식은 template 문자열 또는 프로젝트 상대 경로 template_file, 완료 보고서에서 검사할 항목명은 required_fields 배열이다. 기존 배열에 조항을 추가하는 요청은 현재 값을 유지해 합친다. `python3 "<blue.py>" rules set --project <프로젝트> --scope roles --name reviewer --file <변경 JSON>`처럼 요청받은 키만 전달한다. common에는 --name을 생략한다. 값 null은 그 키를 삭제한다.
 3. 단일 역할은 `rules show --project <경로> --role <역할>`, 단계는 `workflow brief <흐름> --step <단계> --project <경로>`로 확인한다. 적용 대상, 변경 파일, 최종 지침·필수 항목을 알려 준다. 규칙 저장만 요청했으면 업무는 실행하지 않는다.
+
+“나에게만”, “내 로컬 설정”이라고 지정한 작업 규칙은 대상 프로젝트에서 rules set --personal을 사용한다. 팀 지침과 개인 지침은 함께 적용한다. 같은 규칙이 충돌하면 상위 팀의 필수 제약을 보존하고 사용자에게 적용 범위를 확인한다. GitHub 담당 이슈를 분류하는 개인 규칙은 skills 범위의 issue-triage에 둔다. 단계 이름과 기준은 개발자에게 받은 표현을 따른다.

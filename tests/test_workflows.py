@@ -163,9 +163,72 @@ class WorkflowTest(unittest.TestCase):
             response.write_text(json.dumps(result))
             self.assertEqual(subprocess.run(cmd, cwd=self.root, capture_output=True).returncode, expected)
 
+    def test_scoped_handoff_keeps_full_evidence_and_measures_worker_input(self):
+        constraints = {"files": ["api/save.py · 저장 진입점"], "constraints": ["기존 ID 유지"], "checks": ["저장 회귀"]}
+        long_report = {"detail": "과거의 프로젝트 조사 " * 1400}
+        task = "저장 수정 " + "이슈 원문 " * 800
+        self.responses(answer(handoff=constraints, report=long_report), answer(), answer(), answer(evidence=["확인"]))
+        result = json.loads(self.call("start", "implementation", "--project", "app", "--task", task).stdout)
+        self.assertEqual(result["state"], "completed")
+        dev = json.loads(self.trace.read_text().splitlines()[1])[2]
+        self.assertEqual(dev["prior"][0]["handoff"], constraints)
+        self.assertNotIn("과거의 프로젝트 조사", json.dumps(dev, ensure_ascii=False))
+        self.assertIn("report", dev["prior"][0]["read_fields"])
+        self.assertLess(len(dev["task"]), len(task))
+        for entry, field, expected in [(1, "report", long_report), (0, "task", task)]:
+            self.assertEqual(json.loads(self.call("evidence", result["id"], "--entry", str(entry), "--field", field).stdout), expected)
+        health = json.loads(self.call("health", "list").stdout)
+        measure = next(m for m in health["recent_prompt_sizes"] if m["step"] == "implement")
+        self.assertLess(measure["prior_bytes_sent"], measure["prior_bytes_in_full_history"])
+
+    def test_health_candidates_reappear_on_check_and_keep_is_specific_to_text(self):
+        global_dir = self.root.parent / "personal-codex"
+        global_dir.mkdir()
+        self.env["CODEX_HOME"] = str(global_dir)
+        instruction = global_dir / "AGENTS.md"
+        original = "Always read every file before implementation.\nDo not scan the entire codebase.\n"
+        instruction.write_text(original)
+        (self.app / "CLAUDE.md").write_text("@missing.md\n")
+        self.responses(answer(), answer(), answer(), answer(evidence=["확인"]))
+        started = json.loads(self.call("start", "implementation", "--project", "app", "--task", "개발").stdout)
+        self.assertIn("health_notice", started)
+        self.assertEqual(instruction.read_text(), original)
+        rows = json.loads(self.call("health", "check").stdout)["findings"]
+        row = next(r for r in rows if r["path"] == str(instruction))
+        self.assertEqual(row["line"], 1)
+        self.assertTrue(any(r["path"] == "app/CLAUDE.md" for r in rows))
+        self.call("health", "keep", row["id"])
+        self.responses(answer(summary="유지한 지침과 깨진 참조를 확인했습니다."))
+        audited = json.loads(self.call("start", "health-check", "--task", "점검").stdout)
+        self.assertIn("깨진 참조", audited["health_report"])
+        data = json.loads(self.trace.read_text().splitlines()[-1])[2]["health"]["findings"]
+        self.assertEqual(next(r for r in data if r["id"] == row["id"])["decision"], "keep")
+        instruction.write_text("Analyze the whole repository on each task.\n")
+        self.assertTrue(any(r["decision"] == "open" and r["path"] == str(instruction)
+                            for r in json.loads(self.call("health", "check").stdout)["findings"]))
+
+    def test_personal_issue_classification_survives_init_and_is_scoped(self):
+        rule = self.app / ".blue-harness"
+        rule.mkdir()
+        (rule / "rules.json").write_text(json.dumps({"skills":{"issue-triage":{"instructions":["팀 마일스톤 확인"]}}}))
+        subprocess.run([sys.executable, str(CLI), "rules", "set", "--personal", "--project", "app", "--scope",
+                        "skills", "--name", "issue-triage"], input=json.dumps({"instructions":["화면 추가는 2차"]}),
+                       text=True, cwd=self.root, capture_output=True, check=True)
+        local = rule / "runtime/personal-rules.json"
+        before = local.read_bytes()
+        subprocess.run([sys.executable, str(CLI), "init", "--scan-only", "."], cwd=self.root, check=True, capture_output=True)
+        self.assertEqual(before, local.read_bytes())
+        brief = json.loads(self.call("brief", "issue-triage", "--step", "triage", "--project", "app").stdout)
+        self.assertEqual(brief["project_rules"]["instructions"], ["팀 마일스톤 확인", "화면 추가는 2차"])
+        self.assertNotIn("project_rules", json.loads(self.call("brief", "issue-triage", "--step", "triage", "--project", "product").stdout))
+        self.responses(answer(summary="#12 2차 · 화면 추가"))
+        res = json.loads(self.call("start", "issue-triage", "--project", "app", "--task", "내 작업 분류").stdout)
+        self.assertIn("#12", res["issue_summary"])
+        self.assertEqual(json.loads(self.trace.read_text().splitlines()[-1])[2]["project_rules"], brief["project_rules"])
+
     def test_orca_brief_and_all_workflow_definitions(self):
         names = json.loads(self.call("list").stdout)
-        self.assertEqual(set(names), {"feature-request", "policy-change", "technical-change", "implementation",
+        self.assertEqual(set(names), {"health-check", "issue-triage", "feature-request", "policy-change", "technical-change", "implementation",
                                       "bug-fix", "decision-resolution", "issue-create", "recovery", "investigation", "ui-review"})
         for name in names:
             self.assertTrue(json.loads(self.call("show", name).stdout))

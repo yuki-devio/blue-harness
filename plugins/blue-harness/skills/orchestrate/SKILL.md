@@ -20,3 +20,7 @@ description: Blue Harness 세션에서 새 요청, 기존 실행의 후속 지�
 CLI 결과에 approval_request와 request_id가 있으면 세션에서 사용자가 볼 수 있는 질문 입력 UI로 질문·선택지를 전달한다. 호스트가 질문을 표시하고도 작업을 계속할 수 있으면 그 직후 `workflow question-shown <실행 ID> --request-id <질문 ID>`로 기록하고 응답을 기다린다. 호스트가 답변까지 동기적으로 멈추면 질문 전달 여부를 미리 기록하지 않는다. 실제 답변을 받으면 같은 ID에 `resume --request-id <질문 ID> --approve --answer "<사용자의 결정>"`을 전달한다. 에이전트의 쉘에서 사람용 가상 터미널을 열어 스스로 응답하지 않는다.
 
 화면 시안만 요청하면 ui-review 흐름을 쓴다. ui-approval 질문에는 ui_preview.path의 HTML을 먼저 보여준다. 수정 의견은 같은 request_id로 resume --revise를 사용하고, 해당 판을 명시적으로 승인한 응답만 --approve로 전달한다.
+
+하네스 정기점검은 health-check, 담당 GitHub 이슈를 불러와 구현 범위를 분류하는 요청은 issue-triage로 연결한다. CLI가 health_notice를 반환하면 해당 지침 경로·이유·대체안과 선택지를 개발자에게 전달한다. 별도 변경 승인이 없는 동안 본 작업은 계속한다. “그대로”는 원본 유지이며 점검 스킬의 keep에 해당한다.
+
+위임 시 분석 워커가 선별한 파일·조건·검증 방법과 현재 역할의 입력을 전달한다. prior에 read_fields가 있으면 판단에 필요한 필드를 workflow evidence로 읽는다. 필수 지침과 앞선 승인·수정 사유가 불명확하면 그 원본을 확인한다.

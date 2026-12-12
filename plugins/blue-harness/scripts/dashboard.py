@@ -15,6 +15,7 @@ import sqlite3
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import activity
+import health
 import workspace
 import harness_history
 import monitor
@@ -61,7 +62,7 @@ def tree_html(item):
 
 NAV = (("/active", "오케스트레이션", "tasks"), ("/history", "작업 이력", "history"),
        ("/agents", "에이전트 로그", "agents"), ("/ui-reviews", "화면 시안", "tasks"), ("/style-guides", "스타일 가이드", "tasks"), ("/knowledge", "로컬 안티패턴", "history"), ("/mcp", "MCP 연결", "mcp"), ("/sources", "데이터 원본", "database"),
-       ("/catalog", "하네스 구성요소", "nodes"))
+       ("/health", "하네스 정기점검", "check"), ("/catalog", "하네스 구성요소", "nodes"))
 ICONS = {
     "nodes": '<rect x="2" y="8" width="5" height="5" rx="1"/><rect x="13" y="2" width="5" height="5" rx="1"/><rect x="13" y="13" width="5" height="5" rx="1"/><path d="M7 10.5h3V4.5h3m-3 6v5h3"/>',
     "wait": '<circle cx="10" cy="10" r="7"/><path d="M8 7v6m4-6v6"/>',
@@ -806,6 +807,30 @@ def overview(root, db, history, rows, query):
     return page(root, "오케스트레이션", body, "/active", refresh=live)
 
 
+def health_view(root, db):
+    data = {"checked": None, "findings": [], "recent_prompt_sizes": [], "recent_run_signals": []}
+    if db and db.execute("SELECT 1 FROM sqlite_master WHERE name='health_findings'").fetchone():
+        data = health.report(db)
+    rows = []
+    for item in data["findings"]:
+        detail = (f"<details><summary>{esc(item['kind'])}</summary><p>{esc(item['excerpt'])}</p>"
+                  f"<p>{esc(item['reason'])}</p><p>{esc(item['suggestion'])}</p></details>")
+        rows.append(["유지" if item["decision"] == "keep" else "미결", esc(item["path"]) + f":{item['line']}", detail])
+    sizes = [[esc(activity.STEPS.get(m["step"], m["step"])), str(m["calls"]), f"{m['largest_prompt_bytes']:,}",
+              f"{m['prior_bytes_sent']:,}", f"{m['prior_bytes_in_full_history']:,}"] for m in data["recent_prompt_sizes"]]
+    signals = []
+    for item in data["recent_run_signals"]:
+        repeats = ", ".join(f"{activity.STEPS.get(step, step)} {count}회" for step, count in item["rework_counts"].items())
+        signals.append([anchor("/run", item["run"], item["run"]), tag(item["state"]), esc(repeats), esc(item["reason"])])
+    body = (heading("하네스 정기점검") + "<p>최근 전체 점검 · " + esc(local_time(data["checked"]) if data["checked"] else "기록 없음")
+            + "</p>" + table(["상태", "지침 위치", "제안"], rows, "기록된 제안이 없습니다.")
+            + "<h2>최근 워커 입력 <small>최대 100회 · 바이트</small></h2>"
+            + table(["단계", "호출", "최대 프롬프트", "전달한 이력 합계", "원본 이력 합계"], sizes, "측정된 로컬 배정이 없습니다.")
+            + "<h2>실패·반복 재작업 <small>최근 실행 20건</small></h2>"
+            + table(["실행", "상태", "재작업 단계", "기록된 사유"], signals, "해당 실행이 없습니다."))
+    return page(root, "하네스 정기점검", body, "/health")
+
+
 def design_guides(root):
     index = workspace.state_dir(root) / workspace.INDEX
     projects = workspace.read_object(index)["projects"] if index.exists() else []
@@ -1117,6 +1142,8 @@ def handler(root):
                 with ExitStack() as stack:
                     db = (stack.enter_context(closing(sqlite3.connect(dbpath.as_uri() + "?mode=ro", uri=True)))
                           if dbpath.is_file() else None)
+                    if url.path == "/health":
+                        return self.send(health_view(root, db), "text/html")
                     if url.path == "/ui-reviews":
                         return self.send(review_archive(root, db, query.get("q", "")), "text/html")
                     if url.path == "/ui-board":

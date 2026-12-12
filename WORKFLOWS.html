@@ -22,6 +22,8 @@ label:has(input:checked) {background:var(--tint);border-color:var(--accent)} bod
 <header><h1>상황별 작업 흐름도</h1><p>어떤 에이전트가 실행되고, 어떤 스킬을 쓰며, 누구에게 결과를 넘기는지 확인하세요.</p></header>
 <div class="layout"><aside><nav aria-label="작업 상황"><strong>작업 상황</strong><ul>
 <li><a href="#github">GitHub 이슈 링크</a></li>
+<li><a href="#issue-triage">내 담당 이슈 분류</a></li>
+<li><a href="#health-check">하네스 정기점검</a></li>
 <li><a href="#issue-create">새 GitHub 이슈 생성</a></li>
 <li><a href="#policy">기존 정책 변경</a></li>
 <li><a href="#new-policy">새 정책 추가</a></li>
@@ -34,10 +36,19 @@ label:has(input:checked) {background:var(--tint);border-color:var(--accent)} bod
 <li><a href="#review">리뷰만 요청</a></li>
 <li><a href="#pr-create">PR 생성과 검증 요약</a></li>
 <li><a href="#pr-review">열린 PR 리뷰</a></li>
-</ul></nav><div class="mobile"><label class="selectlabel" for="picker">작업 상황</label><select id="picker"><option value="github">GitHub 이슈 링크</option><option value="issue-create">새 GitHub 이슈 생성</option><option value="policy">기존 정책 변경</option><option value="new-policy">새 정책 추가</option><option value="feature">신규 기능 기획</option><option value="implementation">승인된 기능 구현</option><option value="bug">버그 수정</option><option value="design">기술 설계 변경</option><option value="decision">제품 결정 필요</option><option value="recovery">중단된 작업 재개</option><option value="review">리뷰만 요청</option><option value="pr-create">PR 생성과 검증 요약</option><option value="pr-review">열린 PR 리뷰</option></select></div></aside><main>
+</ul></nav><div class="mobile"><label class="selectlabel" for="picker">작업 상황</label><select id="picker"><option value="github">GitHub 이슈 링크</option><option value="issue-triage">내 담당 이슈 분류</option><option value="health-check">하네스 정기점검</option><option value="issue-create">새 GitHub 이슈 생성</option><option value="policy">기존 정책 변경</option><option value="new-policy">새 정책 추가</option><option value="feature">신규 기능 기획</option><option value="implementation">승인된 기능 구현</option><option value="bug">버그 수정</option><option value="design">기술 설계 변경</option><option value="decision">제품 결정 필요</option><option value="recovery">중단된 작업 재개</option><option value="review">리뷰만 요청</option><option value="pr-create">PR 생성과 검증 요약</option><option value="pr-review">열린 PR 리뷰</option></select></div></aside><main>
 <fieldset><legend>실행 경로</legend><label><input type="radio" name="mode" checked> 일반 터미널 CLI</label><label><input type="radio" name="mode" id="mode-orca"> Orca 오케스트레이션</label></fieldset><p class="modeinfo"><span class="local">deliver가 업무를 분류하거나 policy가 정책 흐름을 지정한다. 로컬 실행기가 단계별 설정에 따라 Claude Code 또는 Codex를 실행하고 결과를 같은 실행 ID에 기록한다.</span><span class="orca">orca-workflow가 단계 지침을 읽고 Orca 코디네이터가 Task별로 Claude Code 또는 Codex 워커를 배정한다. 워커는 해당 Dispatch로 결과·질문을 반환한다. 한 요청은 같은 Run에서 이어진다.</span></p>
 <section class="scene" id="github" aria-labelledby="title-github"><h2 id="title-github">GitHub 이슈 링크</h2><p class="example">“이 이슈를 읽고 고쳐 줘.”</p><p class="intro">이슈의 제목·본문·필요한 댓글에서 요청과 완료 조건을 읽은 뒤, 실제 내용에 맞는 흐름으로 넘어간다.</p><ol class="flow">
 <li class="card" ><h3>이슈 내용 읽기</h3><p class="tag">요청을 받은 세션 · 읽기 전용 조회</p><p>세션에서 접근 가능한 GitHub CLI로 제목·본문·댓글·상태를 가져온다. 다음 명령은 읽기 예시다. 플러그인의 실행기에 URL을 넘기는 것만으로 본문을 가져오는 전용 단계는 없다.</p><pre>gh issue view "$ISSUE_URL" --json title,body,comments,state,url</pre><p class="next"><b>다음</b> 접근되면 URL과 확인한 사실·완료 조건을 함께 전달한다. 접근이 막히면 본문이나 필요한 댓글을 받아 이어간다.</p></li><li class="card" ><h3>업무 유형 선택</h3><p class="tag"><span class="local">deliver 스킬 → 자동 분류 시 router · 업무 분류 에이전트</span><span class="orca">orca-workflow 스킬 → Orca 코디네이터</span></p><p>사용자 지시와 현재 명세를 이슈 내용과 대조한다. “요약해 줘”는 요약으로 끝내고, “처리해 줘”는 실제 요청에 맞는 흐름으로 보낸다.</p><p class="next"><b>다음</b> 현행 동작 위반 → <a href="#bug">버그 수정</a><br>승인된 작업 → <a href="#implementation">승인된 기능 구현</a><br>새 사용자 기능 → <a href="#feature">신규 기능 기획</a><br>업무 규칙 추가·수정 → <a href="#new-policy">새 정책 추가</a> 또는 <a href="#policy">기존 정책 변경</a><br>호환성·계약 변경 → <a href="#design">기술 설계 변경</a></p></li><li class="card" data-type="end"><h3>완료 결과</h3><p class="tag">산출물</p><p>선택한 흐름의 결과와 원래 이슈 URL을 함께 보고한다. 새 이슈 등록을 요청했다면 <a href="#issue-create">새 GitHub 이슈 생성</a>을 따른다. 원격 댓글 게시·기존 이슈 종료는 별도 연동 범위다.</p></li>
+</ol></section>
+<section class="scene" id="issue-triage"><h2>내 담당 이슈 분류</h2><ol class="flow">
+<li class="card"><h3>요청과 적용 범위</h3><p>조회할 저장소 또는 보드와 로그인 계정을 확인한다. 팀 규칙과 해당 프로젝트의 개인 분류 기준을 읽는다.</p></li>
+<li class="card" data-step="triage" data-agent="planner" data-skill="issue-triage"><h3>작업 계획 에이전트 <small>planner</small></h3><p class="skill">담당 이슈 분류 스킬</p><p>담당한 열린 이슈에서 각 구현 범위를 추출한다. 이슈 번호·링크와 근거를 붙이고 근거가 부족하면 미분류로 표시한다.</p></li>
+</ol></section>
+<section class="scene" id="health-check"><h2>하네스 정기점검</h2><ol class="flow">
+<li class="card"><h3>점검 요청</h3><p>로컬 조정자 또는 Orca가 현재 지침·미결 제안·유지한 항목·최근 배정 기록을 조회한다.</p></li>
+<li class="card" data-step="audit" data-agent="harness-auditor" data-skill="health-check"><h3>하네스 정기점검 에이전트 <small>harness-auditor</small></h3><p class="skill">하네스 사용 점검 스킬</p><p>반복 분석 요구와 깨진 문서 참조, 입력 크기를 확인하고 해당 경로와 대체 문구를 제시한다.</p></li>
+<li class="card"><h3>개발자 선택</h3><p>적용하면 승인 범위만 편집한 뒤 재점검한다. 유지하거나 결정을 미루면 다음 점검에서 상태를 확인할 수 있다.</p></li>
 </ol></section>
 <section class="scene" id="issue-create" aria-labelledby="title-issue-create">
 <h2 id="title-issue-create">새 GitHub 이슈 생성</h2><p class="example">“모바일 앱 재시작 버그를 우리 팀 양식으로 이슈 등록해 줘.”</p>

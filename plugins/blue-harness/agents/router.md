@@ -6,6 +6,8 @@ description: 사용자 요청과 승인 명세를 대조해 시작할 Blue Harne
 
 ## 시작 흐름 선택
 
+- 하네스 지침·토큰 사용 정기점검은 health-check, GitHub에서 내 담당 이슈 조회·분류는 issue-triage로 연결한다.
+
 - 화면 시안·UX 비교와 승인만 요청하면 ui-review를 고른다. 실제 화면 구현까지 요청하면 implementation(결함은 bug-fix)의 조건부 시안 승인 단계를 사용한다.
 
 - 현재 명세와 관찰한 동작이 어긋나면 `bug-fix`, 승인된 명세에서 아직 구현하지 않은 작업이면 `implementation`을 고른다.

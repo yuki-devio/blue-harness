@@ -9,6 +9,8 @@ import tempfile
 from uuid import uuid4
 
 import activity
+import health
+from contextlib import closing
 import pull_requests
 
 import rules
@@ -195,6 +197,13 @@ def main():
             if not (workspace.state_dir(directory) / "ownership.json").is_file():
                 raise ValueError("분석 결과 ownership.json이 없습니다. 실행기의 쓰기 권한과 출력을 확인하세요.")
         index = workspace.initialize(directory, github=args.github or not args.scan_only)
+        inspected = health.inspect(directory, index, directory, full=True)
+        if inspected[1] or (workspace.state_dir(directory) / "runtime/workflows.sqlite3").is_file():
+            with closing(workflow.database(directory)) as db:
+                notice = health.notice(health.check(db, directory, directory, full=True, inspected=inspected))
+            if notice:
+                index["health_notice"] = notice
+                print(notice, file=sys.stderr)
         print(json.dumps(index, ensure_ascii=False, indent=2))
         return 0
     catalog_root = workspace.find_root(Path.cwd())
@@ -248,12 +257,13 @@ def main():
         return 0
     if args.action == "rules":
         if args.operation == "validate":
-            rules.validate(root, rules.read(root), workflow.NAMES, workflow.steps)
+            for personal in (False, True):
+                rules.validate(root, rules.read(root, personal), workflow.NAMES, workflow.steps)
             print(f"{workspace.state_dir(root) / 'rules.json'} 규칙 확인")
         elif args.operation == "set":
             patch = json.load(sys.stdin) if args.file == "-" else workspace.read_object(Path(args.file))
-            rules.update(root, args.scope, args.name, patch, workflow.NAMES, workflow.steps)
-            print(f"{workspace.state_dir(root) / 'rules.json'} 저장 완료")
+            rules.update(root, args.scope, args.name, patch, workflow.NAMES, workflow.steps, args.personal)
+            print(f"{rules.rule_path(root, args.personal)} 저장 완료")
         else:
             workflow.emit(rules.resolve(root, args.role, args.skill))
         return 0
@@ -308,6 +318,13 @@ def main():
     worker = dict(kind="cli", worker=run_id, role=args.role, skill=args.skill, runtime=runtime)
     observer = dict(root=str(catalog_root or root), run=run_id, source="run", worker=worker)
     try:
+        if args.role == "harness-auditor":
+            health.check(db, catalog_root or root, root, full=True)
+            context += "\n점검 결과 · " + json.dumps(health.report(db), ensure_ascii=False)
+        else:
+            notice = health.notice(health.check(db, catalog_root or root, root))
+            if notice:
+                print(notice, file=sys.stderr)
         activity.external_event(db, run_id, "run", workers.message(worker, "호출", task, location=workers.location(root), explain=True), sys.stderr)
         try:
             code = run_role(runtime, args.role, task, root, context, args.skill, observer)

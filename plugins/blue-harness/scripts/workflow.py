@@ -16,6 +16,8 @@ from uuid import uuid4
 
 import activity
 import issues
+import handoff
+import health
 import knowledge
 import pull_requests
 import rules
@@ -48,6 +50,13 @@ def arguments(commands):
     parser.add_argument("--workspace", help="현재 worktree 바깥에서 초기화한 워크스페이스 경로")
     actions = parser.add_subparsers(dest="operation", required=True)
     actions.add_parser("list")
+    audit = actions.add_parser("health", help="정기점검 또는 기존 지침 유지 결정 기록")
+    audit.add_argument("mode", choices=("check", "list", "keep"), nargs="?", default="check")
+    audit.add_argument("id", nargs="?", help="그대로 둘 제안 ID")
+    evidence = actions.add_parser("evidence", help="한 실행에서 지정한 선행 단계의 근거만 조회")
+    evidence.add_argument("id")
+    evidence.add_argument("--entry", type=int, required=True, help="인계에 표시된 1부터 시작하는 번호")
+    evidence.add_argument("--field", help="예: report, handoff, validation")
     archive = actions.add_parser("ui-reviews", help="이슈별 화면 시안과 승인 이력 조회")
     external = actions.add_parser("ui-import", help="외부 Orca 실행에서 검토한 HTML을 로컬 이슈별 이력에 저장")
     external.add_argument("--run-id", required=True)
@@ -172,6 +181,12 @@ def database(root):
         CREATE TABLE IF NOT EXISTS run_issues (
             run TEXT PRIMARY KEY, repository TEXT NOT NULL COLLATE NOCASE, number INTEGER NOT NULL,
             source TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS health_findings (
+            id TEXT PRIMARY KEY, path TEXT NOT NULL, data TEXT NOT NULL, active INTEGER NOT NULL,
+            seen TEXT NOT NULL, decision TEXT NOT NULL DEFAULT 'open');
+        CREATE TABLE IF NOT EXISTS prompt_sizes (
+            worker TEXT PRIMARY KEY, run TEXT NOT NULL, step TEXT NOT NULL, prompt_bytes INTEGER NOT NULL,
+            prior_bytes INTEGER NOT NULL, history_bytes INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY, value TEXT);
     """)
     return db
@@ -305,6 +320,12 @@ def summary(run, root):
     path = activity.document_path(workspace.state_dir(root) / "runtime", run["id"])
     if path.is_file():
         result["journal_path"] = str(path)
+    if run.get("health_notice"):
+        result["health_notice"] = run["health_notice"]
+    if run["workflow"] == "health-check" and run["history"]:
+        result["health_report"] = run["history"][-1].get("summary")
+    if run["workflow"] == "issue-triage" and run["history"]:
+        result["issue_summary"] = run["history"][-1].get("summary")
     if run.get("pending_policy") is not None:
         result["pending_policy"] = run["pending_policy"]
     if run.get("applied_policies"):
@@ -400,13 +421,25 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
     role_text = (PLUGIN / "agents" / (role + ".md")).read_text(encoding="utf-8")
     skill_text = (PLUGIN / "skills" / skill / "SKILL.md").read_text(encoding="utf-8") if skill else ""
     profile = workspace.profile(root, owner)
-    context = dict(task=run["task"], step=step["task"], project=profile, topic=run["topic"],
-                   policy=policy, workspace=str(root), working_directory=str(folder), prior=run["history"])
+    context = dict(task=run["task"], step=step["task"], project=handoff.profile(profile, role), topic=run["topic"],
+                   policy=policy, workspace=str(root), working_directory=str(folder), prior=handoff.prior(run["history"], step["id"], role))
+    if run["history"]:
+        context["evidence_lookup"] = dict(cli=str(PLUGIN / "scripts/blue.py"), workspace=str(root),
+                                          run=run["id"], entries=len(run["history"]))
+    if (role in {"developer", "reviewer", "qa"} and len(run["task"]) > 2500
+            and any(row.get("handoff", {}).get("constraints") for row in context["prior"])):
+        context["task"] = run["task"][:600] + "…"
+        context["task_lookup"] = {"entry": 0, "field": "task"}
     if role in {"ui-ux", "ui-ux-reviewer"} or run.get("approved_ui"):
-        context["style_guide"] = style_guide.context(root, owner)
+        guide = style_guide.context(root, owner)
+        context["style_guide"] = guide if role in {"ui-ux", "ui-ux-reviewer"} else {
+            k: guide[k] for k in ("project", "path", "revision")}
     if step["id"] == "ui-design-review":
         ui_review.verify(run["ui_preview"], folder)
         context["ui_preview"] = run["ui_preview"]
+    if role == "harness-auditor":
+        health.check(db, root, owner, full=True)
+        context["health"] = health.report(db)
     worker_directory = folder
     if role == "ui-ux":
         worker_directory = workspace.state_dir(root) / "runtime" / "ui-reviews" / run["id"] / uuid4().hex[:12]
@@ -418,14 +451,20 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
         if step["id"] == "ui-sync":
             ui_review.stage_targets(root, run["approved_ui"], worker_directory)
         else:
-            context["workspace_ownership"] = workspace.ownership(root)
+            context["ownership_file"] = str(workspace.state_dir(root) / "ownership.json")
             context["design_candidates"] = ui_review.design_candidates(root)
     if run.get("approved_ui"):
         ui_review.verify_board(run["approved_ui"])
-        context["approved_ui"] = run["approved_ui"]
+        approved = run["approved_ui"]
+        context["approved_ui"] = approved if step["id"] == "ui-sync" else {
+            k: approved[k] for k in ("path", "version", "revision", "states", "reviewer") if k in approved}
+        if step["id"] != "ui-sync" and approved.get("validation"):
+            context["approved_ui"]["validation"] = {"guide_revision": approved["validation"]["guide_revision"]}
     lessons = knowledge.confirmed(db, owner.relative_to(root).as_posix())
     if lessons:
-        context["verified_antipatterns"] = lessons
+        context["verified_antipatterns"] = handoff.lessons_for_task(lessons, run["task"], context["prior"])
+        if len(lessons) > len(context["verified_antipatterns"]):
+            context["knowledge_project"] = owner.relative_to(root).as_posix()
     if run.get("implementation_plan") and run["workflow"] in {"implementation", "bug-fix"}:
         context["implementation_plan"] = run["implementation_plan"]
     if run.get("applied_policies"):
@@ -463,6 +502,9 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
     output += rules.prompt(project_rules)
     if "issue_format" in context:
         output += ' ok 결과에 fields 객체를 포함한다. issue_format의 모든 {{이름}}에 대응하는 문자열을 작성한다.'
+    if step["id"] in handoff.ANALYSIS or routing:
+        output += (" 다음 워커에게 필요한 파일·섹션, 적용 조건과 검증 방법을 handoff 객체의 files, constraints, checks "
+                   "문자열 배열로 선별한다. 경로에는 관련 이유를 붙인다.")
     if step.get("assess"):
         output += ' ok인 경우 flags 객체에 다음 각 키의 불리언을 포함한다: ' + ', '.join(step["assess"])
     if run["workflow"] in ("implementation", "bug-fix"):
@@ -482,6 +524,11 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
     worker = dict(kind="cli", worker=uuid4().hex[:12], step=step["id"], role=role,
                   skill=skill, runtime=runtime, parent=run["id"])
     run["current"]["worker"] = worker["worker"]
+    with db:
+        db.execute("INSERT INTO prompt_sizes VALUES(?,?,?,?,?,?)",
+                   (worker["worker"], run["id"], step["id"], len(prompt.encode()),
+                    len(json.dumps(context["prior"], ensure_ascii=False).encode()),
+                    len(json.dumps(run["history"], ensure_ascii=False).encode())))
     trace = {}
     if run.get("router_worker"):
         trace["routed_by"] = run["router_worker"]
@@ -651,6 +698,8 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                     result["summary"] += " · 반영 경로 " + ", ".join(sync["hashes"])
             status, detail = result["status"], result["summary"]
             item = dict(step=step["id"], status=status, summary=detail)
+            if result.get("handoff"):
+                item["handoff"] = handoff.selection(result["handoff"])
             if step["id"] == "ui-preview" and status == "ok":
                 run.pop("approved_ui", None)
                 run["ui_preview"] = item["ui_preview"] = result["ui_preview"]
@@ -788,7 +837,7 @@ def command_once(args, root, default_project, invoke, settings):
             brief["destination"] = workspace.target(root if (root / workspace.STATE / workspace.INDEX).is_file() else None,
                                                     args.topic)
             owner = Path(brief["destination"]["project"])
-        brief["project"] = workspace.profile(root, owner)
+        brief["project"] = handoff.profile(workspace.profile(root, owner), step.get("agent"))
         if "agent" in step:
             brief["runtime"] = provider(root, owner, step["agent"], args.host, bool(args.topic), settings)
         target = owner
@@ -810,6 +859,29 @@ def command_once(args, root, default_project, invoke, settings):
         return 0
     db = database(root)
     try:
+        if op == "health":
+            if args.mode == "check":
+                health.check(db, root, root, full=True)
+            if args.mode == "keep":
+                check_local_worker()
+                with db:
+                    if not db.execute("UPDATE health_findings SET decision='keep' WHERE id=? AND active=1", (args.id,)).rowcount:
+                        raise ValueError("현재 점검에 표시된 제안 ID가 필요합니다.")
+            emit(health.report(db))
+            return 0
+        if op == "evidence":
+            run = load(db, args.id)
+            if args.entry == 0 and args.field == "task":
+                emit(run["task"])
+                return 0
+            history = run["history"]
+            if not 1 <= args.entry <= len(history):
+                raise ValueError("해당 실행에 없는 단계 기록입니다.")
+            entry = history[args.entry - 1]
+            if args.field and args.field not in entry:
+                raise ValueError("이 기록에서 조회할 수 있는 항목: " + ", ".join(entry))
+            emit(entry[args.field] if args.field else entry)
+            return 0
         if op == "ui-reviews":
             rows = ui_review.archived(db, args.issue)
             for row in rows:
@@ -1021,6 +1093,11 @@ def command_once(args, root, default_project, invoke, settings):
                        task=args.task, steps=[ROUTE] if args.name == "auto" else steps(args.name),
                        project=project, isolate=args.worktree, history=[], cursor=0, flags={},
                        state="ready", current=None, reworks=0, reason="")
+            if args.name != "health-check":
+                notice = health.notice(health.check(db, root, root / project))
+                if notice:
+                    run["health_notice"] = notice
+                    print(notice, file=sys.stderr, flush=True)
             if args.name == "ui-review":
                 run["flags"]["ui_review"] = True
             if getattr(args, "ui_runtime", None):

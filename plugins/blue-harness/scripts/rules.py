@@ -22,8 +22,16 @@ def markdown_definition(path):
     return description, body.strip()
 
 
-def read(project):
-    path = workspace.state_dir(project) / "rules.json"
+def rule_path(project, personal):
+    base = workspace.state_dir(project)
+    path = base / "runtime" / "personal-rules.json" if personal else base / "rules.json"
+    if path.resolve() != path:
+        raise ValueError(f"지침 경로가 심볼릭 링크입니다: {path}")
+    return path
+
+
+def read(project, personal=False):
+    path = rule_path(project, personal)
     config = workspace.read_object(path) if path.exists() or path.is_symlink() else {}
     unknown = config.keys() - {"common", *SCOPES}
     if unknown:
@@ -55,11 +63,15 @@ def normalize(project, name, rule):
 
 
 def resolve(project, role, skill=None, workflow=None, step=None):
-    config = read(project)
-    sections = [("common", config["common"])] if "common" in config else []
-    for scope, key in zip(SCOPES, (workflow, role, skill, f"{workflow}/{step}")):
-        if key in config.get(scope, {}):
-            sections.append((f"{scope}.{key}", config[scope][key]))
+    sections = []
+    for personal in (False, True):
+        config = read(project, personal)
+        prefix = "personal." if personal else ""
+        if "common" in config:
+            sections.append((prefix + "common", config["common"]))
+        for scope, key in zip(SCOPES, (workflow, role, skill, f"{workflow}/{step}")):
+            if key in config.get(scope, {}):
+                sections.append((f"{prefix}{scope}.{key}", config[scope][key]))
     result = {}
     if role == "reviewer" and (project / "REVIEW.md").is_file():
         sections.insert(0, ("REVIEW.md", {"instruction_files": ["REVIEW.md"]}))
@@ -92,17 +104,20 @@ def validate(project, config, workflows, expand_steps):
             normalize(project, f"{scope}.{key}", raw)
 
 
-def update(project, scope, name, patch, workflows, expand_steps):
+def update(project, scope, name, patch, workflows, expand_steps, personal=False):
     if (scope == "common") != (name is None):
         raise ValueError("common 이외의 범위에는 --name으로 적용 대상을 지정하세요.")
     if not isinstance(patch, dict) or patch.keys() - RULE_KEYS:
         raise ValueError("변경할 지침 키와 값을 JSON 객체로 전달하세요.")
-    directory = workspace.state_dir(project)
+    if personal:
+        workspace.prepare_local_state(project)
+    path = rule_path(project, personal)
+    directory = path.parent
     directory.mkdir(exist_ok=True)
     fd = os.open(str(directory), os.O_RDONLY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        config = read(project)
+        config = read(project, personal)
         parent = config if scope == "common" else config.setdefault(scope, {})
         key = name or "common"
         current = parent.get(key, {})
@@ -120,7 +135,7 @@ def update(project, scope, name, patch, workflows, expand_steps):
                 json.dump(config, file, ensure_ascii=False, indent=2)
                 file.write("\n")
                 file.flush()
-                temp.replace(directory / "rules.json")
+                temp.replace(path)
             finally:
                 temp.unlink(missing_ok=True)
     finally:
@@ -158,6 +173,7 @@ def arguments(commands):
             sub.add_argument("--skill", choices=SKILLS)
     sub = actions.add_parser("set", help="지정 범위의 요청한 설정 키만 갱신")
     sub.add_argument("--project", help="워크스페이스 상대 경로")
+    sub.add_argument("--personal", action="store_true", help="현재 프로젝트의 Git 제외 개인 설정에 저장")
     sub.add_argument("--scope", choices=("common", *SCOPES), required=True)
     sub.add_argument("--name", help="워크플로우, 역할, 스킬 또는 워크플로우/단계 이름")
     sub.add_argument("--file", default="-", help="변경 JSON 파일, 기본값은 표준 입력")

@@ -1,0 +1,13 @@
+{
+  "name": "health-check",
+  "description": "현재 지침, 유지·미결 제안, 실행 입력 크기와 하네스 사용 문제를 읽기 전용으로 점검한다.",
+  "steps": [
+    {
+      "id": "audit",
+      "agent": "harness-auditor",
+      "skill": "health-check",
+      "readonly": true,
+      "task": "현재 지침에서 발견된 후보와 최근 배정 기록을 확인하고 실제 적용 범위·중복·깨진 참조를 검토한다. 유지한 항목과 미결 항목을 구분해 대체 문구와 선택지를 summary에 보고한다."
+    }
+  ]
+}

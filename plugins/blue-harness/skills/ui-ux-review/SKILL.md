@@ -46,7 +46,7 @@ python3 "$CAPTURE" --source "$SOURCE" --file lib/editor.dart --output "$DRAFT/be
 
 작업 이슈를 받은 조정자는 원본 GitHub URL을 --issue-url로 전달한다. 실행마다 여러 판을 보관하며 대시보드의 **화면 시안** 또는 `workflow ui-reviews --issue OWNER/REPO#123`에서 다시 연다. 이슈가 없는 요청은 독립 실행으로 보관한다.
 
-ui-preview는 screens.json의 최상위 design_targets 배열에 워크스페이스 기준 경로를 기록한다. 전달된 design_candidates에서 실제 대상 화면을 대조하고, workspace_ownership의 프로젝트 역할·문서 예시와 실제 기획·정책·디자인 프로젝트를 탐색하고, 해당 화면을 관리하는 파일을 직접 확인한다. 이름이 spec인지에 의존하지 않는다. 관계없는 파일은 제외하고 관련 팀 시안이 없으면 빈 배열을 넣는다. 승인된 HTML은 하네스의 로컬 기록이며 별도 팀 원본 반영 여부를 묻는다. 경로를 보여주고 실제 답변을 받으면 현재 질문의 --request-id, --approve, --answer 반영 또는 --answer 건너뛰기로 기록한다.
+ui-preview는 screens.json의 최상위 design_targets 배열에 워크스페이스 기준 경로를 기록한다. 전달된 design_candidates에서 실제 대상 화면을 대조하고, ownership_file이 가리키는 소유권 설정의 프로젝트 역할·문서 예시와 실제 기획·정책·디자인 프로젝트를 탐색하고, 해당 화면을 관리하는 파일을 직접 확인한다. 이름이 spec인지에 의존하지 않는다. 관계없는 파일은 제외하고 관련 팀 시안이 없으면 빈 배열을 넣는다. 승인된 HTML은 하네스의 로컬 기록이며 별도 팀 원본 반영 여부를 묻는다. 경로를 보여주고 실제 답변을 받으면 현재 질문의 --request-id, --approve, --answer 반영 또는 --answer 건너뛰기로 기록한다.
 
 ui-sync에서는 새 비교서를 만들지 않는다. approved_ui.path에서 승인 내용을 읽고 working_directory 아래에 복사된 지정 파일에만 화면과 UX 변경을 반영한다. 다화면 원본의 기존 나머지 부분, 링크와 포맷을 유지한다. pen·디자인 바이너리는 실제 형식용 도구에서 다시 열어 검증한다. 지원 도구가 없으면 차단 원인을 반환한다. 코드나 다른 문서의 변경, Git 게시, 새 시안 파일 생성은 이 단계의 대상 밖이다.
 

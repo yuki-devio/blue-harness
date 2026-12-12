@@ -147,6 +147,37 @@ JSON
 
 정책 작업은 `--topic`으로 확인한 원본 소유 프로젝트, 이슈 초안은 `--issue-project`가 지정한 프로젝트, 나머지는 작업 프로젝트의 설정을 읽는다. 로컬 worktree와 Orca 모두 초기화한 원래 프로젝트의 규칙을 사용한다. Orca는 같은 `workflow brief`를 워커에 전달하고, 코디네이터가 `rules check --brief brief.json --result result.json`으로 응답을 검사한다. GitHub에 게시할 본문·제목·라벨은 아래의 `issues.json`이 담당한다.
 
+## 담당 이슈 분류와 개인 설정
+
+“내가 담당한 열린 이슈를 작업 범위별로 분류해 줘”라고 하면 `issue-triage`를 실행한다. 저장소나 Projects 보드를 지정할 수 있다. 한 이슈 안에서도 체크리스트 항목별로 분류하며 결과에 번호·링크·근거를 남긴다. 명시된 분류 기준이 없으면 미분류로 표시한다.
+
+- **이번 조회만** 적용할 분류 기준은 요청에 함께 적는다.
+- **팀 기준**은 해당 프로젝트의 `.blue-harness/rules.json`에 저장한다.
+- **내 기준**은 “이 프로젝트에서 나에게만 이슈 본문의 1차·2차 제목에 따라 나눠 줘. 해당 제목이 없으면 미분류로 둬”처럼 요청한다. `setup`이 프로젝트별 `.blue-harness/runtime/personal-rules.json`에 기록한다. 같은 프로젝트의 규칙과 함께 로드되며, 개인 파일은 Git 제외 대상이다.
+
+플러그인 업데이트와 `init` 재실행은 이 두 규칙 파일을 보존한다. 설치 캐시 안에 직접 편집한 역할·스킬 파일은 업데이트 때 교체될 수 있다. 개인 규칙은 작성한 컴퓨터의 해당 체크아웃에 적용된다. 예를 들어 아래 명령은 이슈 분류 스킬에만 개인 설정을 추가한다.
+
+```sh
+python3 "$BLUE_RUNNER" rules set --personal --project app --scope skills --name issue-triage <<'JSON'
+{"instructions":["이슈 본문에서 1차와 2차 제목 아래의 작업을 각각 분류한다. 근거가 없으면 미분류로 둔다."]}
+JSON
+python3 "$BLUE_RUNNER" workflow brief issue-triage --step triage --project app
+```
+
+## 워커 인계와 하네스 정기점검
+
+분석 워커는 다음 단계에 필요한 파일·섹션, 제약, 검증 방법을 `handoff`로 전달한다. 로컬 오케스트레이터는 배정 역할에 맞는 선행 결과를 선택하고 긴 보고서는 번호로 연결한다. 필요한 원문은 `workflow evidence <실행 ID> --entry <번호> --field report`로 조회한다. 전체 이력은 기존 `workflow status <실행 ID>`에 남는다.
+
+`init`과 로컬 작업 시작 시 반복 전수 분석 지침을 발견하면 파일·줄·예상 중복과 대체 문구를 제안한다. 명시적으로 동의한 원본·범위만 호스트 세션이 수정한다. 대시보드 **하네스 정기점검**에서 미결·유지 항목과 최근 워커 입력 크기를 확인한다. “하네스 정기점검해 줘”는 점검 에이전트를 요청 시 실행한다. CLI에서 직접 사용할 수도 있다.
+
+```sh
+python3 "$BLUE_RUNNER" workflow start health-check --task '반복 분석 지침과 인계 누락 점검'
+python3 "$BLUE_RUNNER" workflow health check
+python3 "$BLUE_RUNNER" workflow health keep <제안-ID>
+```
+
+점검기는 프로젝트 내 중첩 지침, 접근 가능한 Codex·Claude 개인 지침과 Claude 프로젝트 메모리 색인에서 후보를 찾는다. 별도 위치의 Markdown 지침은 `BLUE_HARNESS_INSTRUCTION_FILES`에 절대경로를 콜론으로 구분해 지정할 수 있다. 최초 후보는 문구와 파일 참조에 대한 검사 결과다. 점검 에이전트가 실제 적용 범위와 예외를 확인한다. 측정값은 하네스가 로컬 CLI로 넘긴 프롬프트의 UTF-8 바이트 수다. 호스트가 별도로 삽입한 입력과 실제 청구 토큰은 측정 범위 밖이다.
+
 ## GitHub 이슈 생성과 프로젝트별 양식
 
 “모바일 앱의 알림 설정 버그를 **GitHub 이슈로 만들어 줘**”라고 하면 `planner`가 초안을 작성하고 `issue-publish` 단계가 GitHub에 등록한다. 완료 결과의 `issue.number`와 `issue.url`은 GitHub가 반환한 값이다. 게시할 컴퓨터에는 GitHub CLI(`gh`)와 해당 저장소에 이슈를 만들 수 있는 로그인이 필요하다.

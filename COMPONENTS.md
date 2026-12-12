@@ -10,6 +10,7 @@
 
 | 에이전트 | 하는 일 | 직접 요청하는 예 | 워크플로우에서 실행되는 때 |
 | --- | --- | --- | --- |
+| [harness-auditor · 하네스 정기점검 에이전트](plugins/blue-harness/agents/harness-auditor.md) | 반복 분석 지침과 깨진 참조, 단계별 입력 크기를 점검한다. | “하네스 정기점검해 줘.” | 요청 시 health-check의 audit 단계 |
 | [ui-ux-reviewer · UI/UX 검증 에이전트](plugins/blue-harness/agents/ui-ux-reviewer.md) | 프로젝트 스타일 가이드와 실제 서비스 사례에 비추어 모든 상태를 검사하고 수정 지점을 설계자에게 전달한다. | “시안의 버튼 위치와 오류 동작을 검증해줘.” | 새 시안이 생성될 때마다 사용자 승인 전 |
 | [ui-ux · UI/UX 설계 에이전트](plugins/blue-harness/agents/ui-ux.md) | 실제 소스와 상태별 시안을 HTML에서 비교하고 승인·수정 의견을 받는다. | “사진 등록 화면의 변경 시안을 보여줘.” | ui-review 또는 구현·버그 수정 중 화면이 바뀔 때 |
 | [router · 업무 분류 에이전트](plugins/blue-harness/agents/router.md) | 시작할 흐름을 고른다. | “이 요청이 버그 수정인지 정책 변경인지 분류해 줘.” | 흐름을 자동 선택하는 `workflow start auto`의 첫 단계 |
@@ -59,6 +60,8 @@
 
 | 호출·설정 스킬 | 사용하는 때 |
 | --- | --- |
+| [health-check · 하네스 사용 점검](plugins/blue-harness/skills/health-check/SKILL.md) | 미결·유지 제안의 근거와 변경 선택지를 확인한다. |
+| [issue-triage · 담당 이슈 분류](plugins/blue-harness/skills/issue-triage/SKILL.md) | 내 담당 이슈와 범위를 팀·개인 규칙에 따라 분류한다. |
 | [ui-ux-validation · 화면·동작 독립 검증](plugins/blue-harness/skills/ui-ux-validation/SKILL.md) | 각 상태의 관찰과 외부 사례 출처, 문제·수정 지시를 해당 판에 연결한다. |
 | [ui-ux-review · 화면·상태 비교](plugins/blue-harness/skills/ui-ux-review/SKILL.md) | 소스·캡처 비교, UX 전이와 빨간 변경 영역, 승인 판 이슈 보관 및 선택적 팀 시안 반영을 수행한다. |
 | [orchestrate · 세션 조정](plugins/blue-harness/skills/orchestrate/SKILL.md) | 모든 세션 요청에서 답변·새 작업·기존 실행의 재개 여부를 판단하고 필요할 때 라우터 또는 Orca 코디네이터에 연결한다. |
@@ -87,6 +90,8 @@
 
 | 워크플로우 | 실행 흐름 |
 | --- | --- |
+| [health-check · 하네스 정기점검](plugins/blue-harness/workflows/health-check.json) | 점검 에이전트가 로컬 기록과 지침을 대조한다. |
+| [issue-triage · 담당 이슈 분류](plugins/blue-harness/workflows/issue-triage.json) | planner가 이슈별 범위와 분류 근거를 반환한다. |
 | [issue-create · GitHub 이슈 등록](plugins/blue-harness/workflows/issue-create.json) | “이슈 만들어 줘”라고 하면 planner가 초안을 작성하고 issue-publish가 실제 번호와 URL을 반환한다. |
 | [feature-request · 신규 기능 기획](plugins/blue-harness/workflows/feature-request.json) | 새 기능의 영향·요구사항을 확인하고 필요한 설계와 계획을 작성한 뒤 문서 리뷰와 이슈 초안으로 이어간다. |
 | [policy-change · 정책 변경](plugins/blue-harness/workflows/policy-change.json) | 영향 분석 → 정책 원본 수정 → 필요한 설계·계획 및 인수 조건 반영 → 리뷰 → 후속 이슈 초안 순으로 진행한다. |

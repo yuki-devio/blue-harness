@@ -18,12 +18,14 @@ import workers
 COORDINATOR = "@coordinator "
 
 AGENTS = {
+    "harness-auditor": "하네스 정기점검",
     "ui-ux": "UI/UX 설계", "ui-ux-reviewer": "UI/UX 검증",
     "router": "업무 분류", "specification": "기획·명세", "policy": "정책 원본 편집",
     "architect": "기술 설계", "planner": "작업 계획", "preflight": "구현 전 점검",
     "bug-analysis": "버그 분석", "developer": "개발", "implementer": "단일 작업 구현", "reviewer": "리뷰", "qa": "품질 검증",
 }
 SKILLS = {
+    "issue-triage": "담당 이슈 분류", "health-check": "하네스 사용 점검",
     "ui-ux-review": "화면·상태 비교", "ui-ux-validation": "화면·동작 독립 검증",
     "root-cause-analysis": "원인 분석", "impact-analysis": "영향 분석", "decision-request": "사용자 결정 요청", "policy-change": "정책 편집",
     "documentation-update": "관련 문서 갱신", "plan-generation": "작업 계획 작성",
@@ -33,12 +35,14 @@ SKILLS = {
     "policy": "정책 변경 요청", "orca-workflow": "Orca 작업 배정",
 }
 WORKFLOWS = {
+    "issue-triage": "담당 이슈 분류", "health-check": "하네스 정기점검",
     "ui-review": "화면 시안 검토",
     "auto": "업무 자동 분류", "issue-create": "GitHub 이슈 등록", "feature-request": "신규 기능 기획",
     "policy-change": "정책 변경", "technical-change": "기술 설계 변경", "implementation": "구현",
     "investigation": "원인 조사", "bug-fix": "버그 수정", "decision-resolution": "사용자 결정 반영", "recovery": "중단 작업 복구",
 }
 STEPS = {
+    "triage": "담당 작업 범위 분류", "audit": "지침·컨텍스트 점검",
     "ui-design-review": "시안 독립 검증", "ui-preview": "실제 화면·시안 비교", "ui-approval": "화면 시안 승인", "ui-sync-choice": "팀 시안 반영 선택", "ui-sync": "팀 시안 원본 갱신",
     "implementation-design": "API·로직 설계", "implementation-plan": "구현 계획 작성",
     "policy-handoff": "정책 반영 후 구현 복귀", "impact": "영향 분석", "route": "요청 분류", "policy": "정책 원본 편집", "design": "기술 설계",
