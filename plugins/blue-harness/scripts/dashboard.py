@@ -22,6 +22,8 @@ import profile_korean
 import workers
 import rules
 import workflow
+import style_guide
+import ui_review
 
 STYLE = Path(__file__).with_name("dashboard.css")
 PICKER_SCRIPT = Path(__file__).with_name("run-picker.js")
@@ -58,7 +60,7 @@ def tree_html(item):
 
 
 NAV = (("/active", "오케스트레이션", "tasks"), ("/history", "작업 이력", "history"),
-       ("/agents", "에이전트 로그", "agents"), ("/knowledge", "로컬 안티패턴", "history"), ("/mcp", "MCP 연결", "mcp"), ("/sources", "데이터 원본", "database"),
+       ("/agents", "에이전트 로그", "agents"), ("/ui-reviews", "화면 시안", "tasks"), ("/style-guides", "스타일 가이드", "tasks"), ("/knowledge", "로컬 안티패턴", "history"), ("/mcp", "MCP 연결", "mcp"), ("/sources", "데이터 원본", "database"),
        ("/catalog", "하네스 구성요소", "nodes"))
 ICONS = {
     "nodes": '<rect x="2" y="8" width="5" height="5" rx="1"/><rect x="13" y="2" width="5" height="5" rx="1"/><rect x="13" y="13" width="5" height="5" rx="1"/><path d="M7 10.5h3V4.5h3m-3 6v5h3"/>',
@@ -804,6 +806,45 @@ def overview(root, db, history, rows, query):
     return page(root, "오케스트레이션", body, "/active", refresh=live)
 
 
+def design_guides(root):
+    index = workspace.state_dir(root) / workspace.INDEX
+    projects = workspace.read_object(index)["projects"] if index.exists() else []
+    rows = []
+    for project in projects:
+        folder = style_guide.directory(root, project["path"])
+        if not (folder / "guide.md").is_file():
+            continue
+        files = []
+        for name, label in (("guide.md", "개발자 규칙"), ("project.md", "프로젝트 설계 기준"), ("reference.md", "원본·공통 지침")):
+            if (folder / name).exists():
+                path = workspace.local_path(root, str((folder / name).relative_to(root)))
+                files.append(f"<details><summary>{label}</summary><pre>{esc(path.read_text(encoding='utf-8'))}</pre></details>")
+        rows.append([esc(project["path"]), "".join(files), esc((folder / "guide.md").relative_to(root))])
+    body = heading("스타일 가이드") + table(["프로젝트", "규칙과 근거", "개발자 편집 경로"], rows,
+                                         "init에서 화면 프로젝트를 분석하면 여기에 가이드가 표시됩니다.")
+    return page(root, "스타일 가이드", body, "/style-guides")
+
+
+def review_archive(root, db, query):
+    rows = []
+    for r in ui_review.archived(db, query):
+        issue = f"{r['repository']}#{r['number']}" if r["number"] else "연결 이슈 없음"
+        params = urlencode(dict(id=r["run"], version=r["version"]))
+        link = f'<a class="link" href="/ui-board?{esc(params)}">비교서 열기</a>'
+        review = r.get("validation")
+        if review:
+            checks = "".join(f"<li>{esc(state)} · {esc(note)}</li>" for state, note in review["checks"].items())
+            refs = "".join(f"<li>{esc(ref['service'])} · {esc(ref['observation'])} · {esc(ref['source'])}</li>" for ref in review["comparisons"])
+            fixes = "".join(f"<li>{esc(f['state'])} · {esc(f['problem'])} → {esc(f['fix'])}</li>" for f in review["findings"])
+            link += f"<details><summary>독립 검증 결과</summary><ul>{checks}{refs}{fixes}</ul></details>"
+        rows.append([esc(issue), anchor("/run", r["run"], r["run"]), esc(r["status"]), esc(r["version"][:12]), link])
+    body = (heading("화면 시안") + '<form class="filters"><label>담당 이슈<input name="q" type="search" '
+            'placeholder="번호 또는 저장소#번호" value="' + esc(query) + '"></label><button>조회</button></form>'
+            + f'<h2>비교서 <em>{len(rows)}개</em></h2><section class="panel">'
+            + table(["이슈", "실행", "승인 상태", "판 ID", "HTML"], rows, "저장된 화면 시안이 없습니다.") + '</section>')
+    return page(root, "화면 시안", body, "/ui-reviews")
+
+
 def detail(root, run_id, run, events):
     latest = None
     for event in reversed(events):
@@ -818,6 +859,9 @@ def detail(root, run_id, run, events):
             f'<p class="meta">{esc(info["source"])} · {esc(run_id)} · {esc(info["time"])}</p></div>{tag(info["state"])}</div>'
             f'<div class="actions"><a class="button" href="{esc(href("/run", run_id))}">새로고침</a>'
             f'<a class="button primary" href="{esc(href("/journal", run_id))}">Markdown 다운로드</a></div>')
+    if run and run.get("ui_preview"):
+        params = urlencode(dict(id=run_id, version=run["ui_preview"]["version"]))
+        body += f'<a class="button" href="/ui-board?{esc(params)}">화면 비교서 열기</a>'
     body += request_section(info["task"], title)
     if run and run.get("implementation_plan"):
         body += '<section class="panel"><h2>로컬 구현 계획</h2>' + table(
@@ -1028,12 +1072,12 @@ def handler(root):
         def log_message(self, fmt, *args):
             pass
 
-        def send(self, data, mime, filename=None):
+        def send(self, data, mime, filename=None, board=False):
             raw = data.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", mime + "; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+            self.send_header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; frame-src about:; img-src data:; font-src data:; frame-ancestors 'none'" if board else "default-src 'none'; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'")
             self.send_header("X-Content-Type-Options", "nosniff")
             if filename:
                 self.send_header("Content-Disposition", 'attachment; filename="' + filename + '"')
@@ -1063,6 +1107,8 @@ def handler(root):
                     return self.send(page(root, key, content), "text/html")
                 query = {k: v[0] for k, v in parse_qs(url.query).items() if k in {"q", "source", "state", "page", "live", "run", "field", "project", "scope"}}
                 number = min(10000000, max(1, int(query.pop("page", "1"))))
+                if url.path == "/style-guides":
+                    return self.send(design_guides(root), "text/html")
                 if url.path == "/catalog":
                     group = parse_qs(url.query).get("group", ["agents"])[0]
                     return self.send(catalog_view(root, group, query.get("q", "")), "text/html")
@@ -1071,6 +1117,20 @@ def handler(root):
                 with ExitStack() as stack:
                     db = (stack.enter_context(closing(sqlite3.connect(dbpath.as_uri() + "?mode=ro", uri=True)))
                           if dbpath.is_file() else None)
+                    if url.path == "/ui-reviews":
+                        return self.send(review_archive(root, db, query.get("q", "")), "text/html")
+                    if url.path == "/ui-board":
+                        version = parse_qs(url.query).get("version", [""])[0]
+                        if not db or not db.execute("SELECT 1 FROM sqlite_master WHERE name='ui_reviews'").fetchone():
+                            return self.send_error(404)
+                        row = db.execute("SELECT path,revision FROM ui_reviews WHERE run=? AND version=?", (key,version)).fetchone()
+                        if not row:
+                            return self.send_error(404)
+                        path = ui_review.local_file(runtime / "ui-reviews", row[0])
+                        data = path.read_bytes()
+                        if ui_review.digest(data) != row[1]:
+                            return self.send_error(409)
+                        return self.send(data.decode("utf-8"), "text/html", board=True)
                     if url.path == "/knowledge":
                         return self.send(knowledge_view(root, db, query, number), "text/html")
                     if url.path in {"/", "/active", "/history", "/agents", "/mcp", "/task", "/sources"}:

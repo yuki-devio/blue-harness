@@ -23,8 +23,24 @@ queue = Path(os.environ["RESPONSES"])
 items = json.loads(queue.read_text())
 item = items.pop(0)
 if "implementation_design" in context["step"] and item.get("status") == "ok":
-    item.setdefault("flags", {"implementation_design": False, "implementation_plan": False})
+    item.setdefault("flags", {"implementation_design": False, "implementation_plan": False}).setdefault("ui_review", False)
 queue.write_text(json.dumps(items))
+if "preview" in item:
+    import subprocess
+    spec = item.pop("preview")
+    folder = Path(context["working_directory"])
+    subprocess.run([sys.executable, context["capture_helper"], "--source", context["source_directory"],
+                    "--html", "view.html", "--output", str(folder / "before.html")], check=True)
+    (folder / "after.html").write_text("<html><body>변경된 폼</body></html>")
+    (folder / "screens.json").write_text(json.dumps(spec))
+if item.pop("check_ui", False):
+    preview = context["ui_preview"]
+    item["validation"] = dict(revision=preview["revision"], guide_revision=context["style_guide"]["revision"],
+        checks={k:"원본과 변경 후 입력 상태 비교" for k in preview["states"]},
+        comparisons=[dict(service="GOV.UK", source="https://design-system.service.gov.uk/components/text-input/", observation="오류를 입력 위에 배치한다.")],
+        findings=[dict(state="error", problem="오류 상태에서 버튼과 겹침", fix="그룹 간격 토큰 적용")] if item["status"] == "rework" else [])
+if "sync_file" in item:
+    (Path(context["working_directory"]) / item.pop("sync_file")).write_text("승인 상태 반영")
 if "edit" in item:
     Path(context["policy"]["source"]).write_text(item.pop("edit"))
 print(json.dumps(item))
@@ -150,7 +166,7 @@ class WorkflowTest(unittest.TestCase):
     def test_orca_brief_and_all_workflow_definitions(self):
         names = json.loads(self.call("list").stdout)
         self.assertEqual(set(names), {"feature-request", "policy-change", "technical-change", "implementation",
-                                      "bug-fix", "decision-resolution", "issue-create", "recovery", "investigation"})
+                                      "bug-fix", "decision-resolution", "issue-create", "recovery", "investigation", "ui-review"})
         for name in names:
             self.assertTrue(json.loads(self.call("show", name).stdout))
         brief = json.loads(self.call("brief", "policy-change", "--step", "policy", "--topic", "환불").stdout)
@@ -302,7 +318,7 @@ if role == 'qa':
     lock.touch(exist_ok=False)
     time.sleep(.35)
     lock.unlink()
-print(json.dumps(dict(status='ok',summary='done',route='implementation',flags=dict(implementation_design=False,implementation_plan=False),evidence=['checked'])))
+print(json.dumps(dict(status='ok',summary='done',route='implementation',flags=dict(implementation_design=False,implementation_plan=False,ui_review=False),evidence=['checked'])))
 """
         for name in ["claude", "codex"]:
             (self.trace.parent / name).write_text(runner)
@@ -525,6 +541,63 @@ print(json.dumps(dict(obj,id=identifier,created_at='2026-12-08T10:00:00Z')))
         self.call("start", "investigation", "--project", "app", "--task", "재현")
         context = json.loads(self.trace.read_text().splitlines()[-1])[2]
         self.assertEqual(context["verified_antipatterns"][0]["prevention"], lesson["prevention"])
+
+    def test_ui_comparison_approval_revision_and_optional_team_sync(self):
+        self.app.joinpath("view.html").write_text('<!doctype html><link rel="stylesheet" href="view.css"><p>입력</p>')
+        self.app.joinpath("view.css").write_text("p{color:blue}")
+        team = self.docs / "시안.md"
+        team.write_text("기존 팀 시안")
+        state = dict(id="form", title="입력", description="필수값 추가", trigger="폼 열기", kind="existing",
+                     viewport=[390,844], before="before.html", after="after.html", regions=[[10,20,30,10]],
+                     transitions=[dict(action="빈 값 제출", to="error")])
+        spec = dict(source_files=["view.html"], capture_evidence="실제 폼의 정적 HTML", design_targets=["product/시안.md"],
+                    states=[state, dict(state, id="error", title="입력 오류", transitions=[])])
+        self.responses(answer(flags=dict(implementation_design=False,implementation_plan=False,ui_review=True)),
+                       answer(preview=spec), answer("rework", check_ui=True), answer(preview=spec), answer(check_ui=True))
+        res = json.loads(self.call("start", "implementation", "--project", "app", "--task", "필수값 추가",
+                                   "--issue-url", "https://github.com/demo/app/issues/12").stdout)
+        rid = res["id"]
+        first = res["ui_preview"]
+        self.assertIn("ui-approval", res["current"]["step"])
+        board = Path(first["path"]).read_text()
+        for value in ("소스 HTML 렌더링", "빈 값 제출", "입력 오류", 'href="#error"', "p{color:blue}", "github.com/demo/app/issues/12"):
+            self.assertIn(value, board)
+        self.assertEqual(team.read_text(), "기존 팀 시안")
+        self.responses(answer(preview=dict(spec, capture_evidence="수정의견 반영")), answer(check_ui=True))
+        revised = json.loads(self.call("resume", rid, "--revise", "--request-id", res["request_id"], "--answer", "오류 문구 수정").stdout)
+        self.assertNotEqual(first["path"], revised["ui_preview"]["path"])
+        self.assertNotEqual(self.call("resume", rid, "--approve", "--request-id", res["request_id"], "--answer", "승인", check=False).returncode, 0)
+        gate = json.loads(self.call("resume", rid, "--approve", "--request-id", revised["request_id"], "--answer", "승인").stdout)
+        self.assertIn("product/시안.md", gate["approval_request"])
+        self.assertEqual(team.read_text(), "기존 팀 시안")
+        self.responses(answer(sync_file="product/시안.md"), answer(), answer(), answer(evidence=["상태 검증"]))
+        end = json.loads(self.call("resume", rid, "--approve", "--request-id", gate["request_id"], "--answer", "반영").stdout)
+        self.assertEqual(end["state"], "completed", end)
+        self.assertEqual(team.read_text(), "승인 상태 반영")
+        rows = json.loads(self.call("ui-reviews", "--issue", "demo/app#12").stdout)
+        self.assertEqual([r["status"] for r in rows], ["승인", "수정 요청", "검증 수정 요청"])
+        self.assertTrue(all(Path(r["path"]).is_file() for r in rows))
+        self.assertEqual(json.loads(self.call("ui-reviews", "--issue", "2").stdout), [])
+        developer = [json.loads(line)[2] for line in self.trace.read_text().splitlines()
+                     if "확정된 작업만 구현" in json.loads(line)[2]["step"]][0]
+        self.assertEqual(developer["approved_ui"]["revision"], revised["ui_preview"]["revision"])
+        self.assertEqual(developer["style_guide"]["revision"], developer["approved_ui"]["validation"]["guide_revision"])
+        self.assertTrue(developer["approved_ui"]["reviewer"])
+
+        for targets in ([], ["product/시안.md"]):
+            self.responses(answer(preview=dict(spec, design_targets=targets)), answer(check_ui=True))
+            start = json.loads(self.call("start", "ui-review", "--task", "시안", "--project", "app").stdout)
+            self.app.joinpath("view.css").write_text("p{color:red}")
+            approval = ["resume", start["id"], "--approve", "--request-id", start["request_id"], "--answer", "승인"]
+            self.assertNotEqual(self.call(*approval, check=False).returncode, 0)
+            self.app.joinpath("view.css").write_text("p{color:blue}")
+            approved = json.loads(self.call(*approval).stdout)
+            if targets:
+                self.assertEqual(approved["current"]["step"], "ui-sync-choice")
+                approved = json.loads(self.call("resume", start["id"], "--approve", "--request-id",
+                                      approved["request_id"], "--answer", "건너뛰기").stdout)
+            self.assertEqual(approved["state"], "completed")
+            self.assertEqual(team.read_text(), "승인 상태 반영")
 
     def test_approval_visible_only_after_delivery(self):
         self.responses(answer("decision", question="누가 수정합니까?", options=["대표", "모두"]))

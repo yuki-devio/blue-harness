@@ -30,3 +30,9 @@ GitHub 게시 요청은 단독이면 issue-create, 다른 흐름이면 issue-dra
 긴 요청을 기록할 때는 첫 줄에 대상과 변경 동작을 한 문장으로 적고 빈 줄 아래에 요청 전문과 인수 조건을 전달한다. GitHub 이슈에 제목이 있으면 첫 줄에 이슈 번호와 원래 제목을 함께 쓴다.
 
 사람에게 정책이나 승인을 요청한 시점에는 orca-run과 해당 announce에 `--event approval_required`를 사용한다. announce의 --message에 선택할 내용과 영향을 넣고, 답이 올 때까지 후속 수정 배정을 보류한다. 승인된 기준 안에서 리뷰 결과를 개발 워커에 돌려보냈으면 리뷰 Dispatch에는 `--event auto_rework --message "<수정 사유>"`, 다음 개발 Dispatch에는 started를 기록한다. 환경·자원 대기는 waiting을 사용한다.
+
+단독 ui-review 요청은 ui_review=true로 시작한다. 구현 중 UI 영향이 있으면 ui-preview를 실제 작업 소스를 읽는 별도 시안 폴더에 배정한다. ui-ux-review 절차로 생성한 HTML의 경로와 revision을 사용자에게 보여준다. ui-approval에서 실제 사람이 그 판을 승인할 때까지 구현 Dispatch를 열지 않는다. 수정 의견은 새 시안 Dispatch로 보내고 새 판으로 다시 묻는다. 승인한 경로·revision·상태 ID를 개발·QA Task에 전달한다.
+
+Orca의 각 판은 workflow ui-import --run-id <Orca ID> --source <실제 프로젝트> --directory <판 폴더> --issue-url <담당 이슈 URL>로 하네스 로컬 DB와 HTML 보관소에 등록한다. 이슈가 없는 요청은 --issue-url을 생략한다. 실제 승인 후 같은 명령에 --approved-revision <검토한 SHA-256>을 추가한다. 관련 기존 팀 시안이 있으면 ui-sync-choice에서 정확한 경로를 제시하고 별도 동의를 받아 ui-sync를 배정한다. 대상이 없거나 건너뛰기를 선택하면 이 배정을 생략한다.
+
+ui-preview와 ui-approval 사이에 **ui-design-review**를 별도 읽기 전용 Dispatch로 배정한다. 설계자와 다른 워커가 현재 시안 revision·상태 ID와 brief의 style_guide를 받아 ui-ux-validation을 수행한다. rework면 해당 findings를 설계자에게 전달해 새 판부터 반복한다. ok를 받은 판만 승인 질문으로 넘긴다. 검증 워커의 결과 JSON을 보관하고 승인 등록 시 --validation-file로 전달한다.

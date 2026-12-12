@@ -18,3 +18,5 @@ description: Blue Harness 세션에서 새 요청, 기존 실행의 후속 지�
 버그 또는 CI 실패의 원인 조사만 맡기면 investigation, 수정과 검증까지 맡기면 bug-fix로 연결한다. 기존 동작을 유지하는 코드 리팩터링은 보존해야 할 계약과 회귀 사례를 지정해 implementation으로, 공개 계약 설계도 바뀌면 technical-change로 연결한다. 승인된 원본과 관련 문서만 동기화하는 요청은 documentation-update로 전달한다.
 
 CLI 결과에 approval_request와 request_id가 있으면 세션에서 사용자가 볼 수 있는 질문 입력 UI로 질문·선택지를 전달한다. 호스트가 질문을 표시하고도 작업을 계속할 수 있으면 그 직후 `workflow question-shown <실행 ID> --request-id <질문 ID>`로 기록하고 응답을 기다린다. 호스트가 답변까지 동기적으로 멈추면 질문 전달 여부를 미리 기록하지 않는다. 실제 답변을 받으면 같은 ID에 `resume --request-id <질문 ID> --approve --answer "<사용자의 결정>"`을 전달한다. 에이전트의 쉘에서 사람용 가상 터미널을 열어 스스로 응답하지 않는다.
+
+화면 시안만 요청하면 ui-review 흐름을 쓴다. ui-approval 질문에는 ui_preview.path의 HTML을 먼저 보여준다. 수정 의견은 같은 request_id로 resume --revise를 사용하고, 해당 판을 명시적으로 승인한 응답만 --approve로 전달한다.

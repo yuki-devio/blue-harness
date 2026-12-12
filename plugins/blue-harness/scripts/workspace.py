@@ -324,12 +324,17 @@ def policy_entry(root, index, entry):
 
 def initialize(root, github=False):
     import inventory
+    import style_guide
     config = ownership(root)
     index = discover(root, config.get("projects", {}))
     for entry in config.get("policies", {}).values():
         if entry is not None:
             policy_entry(root, index, entry)
     directory = prepare_local_state(root)
+    boundaries = style_guide.project_boundaries(root, index["projects"], config.get("projects", {}))
+    excluded = {root / path for path in index["linked_worktrees"]}
+    for project in index["projects"]:
+        style_guide.generate(root, project, boundaries, excluded)
     path = directory / INDEX
     if path.is_symlink():
         raise ValueError(f"상태 파일이 심볼릭 링크입니다: {path}")

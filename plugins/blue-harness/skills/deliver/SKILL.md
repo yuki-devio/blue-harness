@@ -28,3 +28,5 @@ GitHub PR 생성·PR 링크 리뷰 요청은 [PR 리뷰 절차](../pr-review/SKI
 원인만 조사하는 요청은 investigation으로 시작한다. 단독 조사와 bug-fix의 재현 단계는 bug-analysis가 root-cause-analysis를 수행한다.
 
 호스트 세션이 CLI를 호출할 때는 비대화형으로 실행한다. approval_request가 반환되면 orchestrate의 실제 질문 전달 절차를 따른다. 로컬 구현 계획과 검증 단계는 Run의 SQLite에 둔다. 팀 정책·기획의 변경은 init에서 확인된 팀 소유 문서에 반영하고, 공유 요청이 있으면 그 소유 저장소의 기여 방식과 PR 템플릿에 따라 게시한다. PR 생성·요약에는 pr-review 경로를 사용해 해당 Run에 게시 URL을 연결한다. 정책 소유자가 불명확하면 원본을 확인한다.
+
+화면 추가·변경은 implementation/bug-fix의 ui_review 분기를 사용한다. 시안만 원하는 요청은 ui-review를 사용한다. 비교서 링크를 실제 사용자에게 보여주고 수정 요청과 승인을 구분한다.

@@ -5,6 +5,8 @@ import fcntl
 import hashlib
 import json
 import os
+import re
+import tempfile
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -19,6 +21,8 @@ import pull_requests
 import rules
 import workspace
 import workers
+import style_guide
+import ui_review
 
 PLUGIN = Path(__file__).resolve().parents[1]
 DEFINITIONS = PLUGIN / "workflows"
@@ -44,6 +48,16 @@ def arguments(commands):
     parser.add_argument("--workspace", help="현재 worktree 바깥에서 초기화한 워크스페이스 경로")
     actions = parser.add_subparsers(dest="operation", required=True)
     actions.add_parser("list")
+    archive = actions.add_parser("ui-reviews", help="이슈별 화면 시안과 승인 이력 조회")
+    external = actions.add_parser("ui-import", help="외부 Orca 실행에서 검토한 HTML을 로컬 이슈별 이력에 저장")
+    external.add_argument("--run-id", required=True)
+    external.add_argument("--project", help="연결된 작업 트리 사용 시 원 프로젝트의 상대 경로")
+    external.add_argument("--source", required=True, type=Path)
+    external.add_argument("--directory", required=True, type=Path)
+    external.add_argument("--issue-url")
+    external.add_argument("--approved-revision")
+    external.add_argument("--validation-file", type=Path, help="독립 검증 워커의 결과 JSON")
+    archive.add_argument("--issue", default="", help="번호, OWNER/REPO#번호 또는 이슈 URL")
     lesson = actions.add_parser("knowledge", help="프로젝트별 안티패턴 조회 및 검증된 교훈 채택")
     lesson.add_argument("knowledge_action", metavar="list|accept|dismiss", choices=["list", "accept", "dismiss"])
     lesson.add_argument("key", nargs="?")
@@ -117,6 +131,7 @@ def arguments(commands):
     resume.add_argument("id")
     resume.add_argument("--answer", required=True, help="결정 내용 또는 실패·중단 뒤 확인한 재시도 근거")
     resume.add_argument("--request-id", help="답변 대상 질문 ID 검증")
+    resume.add_argument("--revise", action="store_true", help="화면 시안 수정 요청 후 새 판으로 재검토")
     resume.add_argument("--approve", action="store_true", help="사용자가 확정한 결정을 해당 실행에 적용")
     resume.add_argument("--policy-change", action="store_true", help="이번 구현 결정을 정책 원본에 먼저 반영")
     resume.add_argument("--issue-url", help="정책 변경을 기록할 기존 작업 이슈 URL")
@@ -142,6 +157,9 @@ def database(root):
         raise ValueError(f"실행 기록 파일이 심볼릭 링크입니다: {dbpath}")
     db = sqlite3.connect(str(dbpath), timeout=10)
     db.executescript("""
+        CREATE TABLE IF NOT EXISTS ui_reviews (run TEXT, version TEXT, revision TEXT, path TEXT, status TEXT,
+            PRIMARY KEY(run,version));
+        CREATE TABLE IF NOT EXISTS ui_validations (run TEXT, version TEXT, report TEXT NOT NULL, PRIMARY KEY(run,version));
         CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, run TEXT, message TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS lessons (
@@ -223,6 +241,15 @@ def record(db, root, run, message, worker_result=False):
             store_run_issue(db, run["id"], run["work_issue"], "assigned")
         elif run.get("issue"):
             store_run_issue(db, run["id"], run["issue"]["url"], "published")
+        if run.get("ui_preview"):
+            review = run["ui_preview"]
+            if review.get("validation") and worker_result and current.get("step") == "ui-design-review":
+                db.execute("INSERT OR REPLACE INTO ui_validations VALUES(?,?,?)",
+                           (run["id"], review["version"], json.dumps(review["validation"], ensure_ascii=False)))
+            db.execute("""INSERT INTO ui_reviews(run,version,revision,path,status) VALUES(?,?,?,?,?)
+                       ON CONFLICT(run,version) DO UPDATE SET status=excluded.status""",
+                       (run["id"], review["version"], review["revision"],
+                        str(Path(review["path"]).relative_to(workspace.state_dir(root) / "runtime/ui-reviews")), review["status"]))
         db.execute("INSERT OR REPLACE INTO runs(id,data) VALUES(?,?)",
                    (run["id"], json.dumps(run, ensure_ascii=False)))
         db.execute("INSERT INTO events(run,message) VALUES(?,?)", (run["id"], line))
@@ -282,6 +309,8 @@ def summary(run, root):
         result["pending_policy"] = run["pending_policy"]
     if run.get("applied_policies"):
         result["applied_policies"] = run["applied_policies"]
+    if run.get("ui_preview"):
+        result["ui_preview"] = run["ui_preview"]
     if run.get("issue"):
         result["issue"] = run["issue"]
     return result
@@ -364,7 +393,8 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
         policy = dict(policy, source=str(folder / Path(policy["source"]).relative_to(owner)), project=str(folder))
         if not Path(policy["source"]).is_file():
             raise ValueError("작업 트리에서 등록된 정책 원본을 찾을 수 없습니다.")
-    runtime = provider(root, owner, role, run["host"], bool(policy), settings)
+    runtime = run.get("ui_runtime") if role == "ui-ux" else None
+    runtime = runtime or provider(root, owner, role, run["host"], bool(policy), settings)
     skill = step.get("skill")
     run.update(state="running", directory=str(folder), current=dict(step=step["id"], agent=role, skill=skill, runtime=runtime))
     role_text = (PLUGIN / "agents" / (role + ".md")).read_text(encoding="utf-8")
@@ -372,6 +402,27 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
     profile = workspace.profile(root, owner)
     context = dict(task=run["task"], step=step["task"], project=profile, topic=run["topic"],
                    policy=policy, workspace=str(root), working_directory=str(folder), prior=run["history"])
+    if role in {"ui-ux", "ui-ux-reviewer"} or run.get("approved_ui"):
+        context["style_guide"] = style_guide.context(root, owner)
+    if step["id"] == "ui-design-review":
+        ui_review.verify(run["ui_preview"], folder)
+        context["ui_preview"] = run["ui_preview"]
+    worker_directory = folder
+    if role == "ui-ux":
+        worker_directory = workspace.state_dir(root) / "runtime" / "ui-reviews" / run["id"] / uuid4().hex[:12]
+        if worker_directory.resolve() != worker_directory:
+            raise ValueError("화면 시안 폴더 경로를 확인하세요.")
+        worker_directory.mkdir(parents=True)
+        context.update(working_directory=str(worker_directory), source_directory=str(folder),
+                       capture_helper=str(PLUGIN / "scripts/ui_capture.py"))
+        if step["id"] == "ui-sync":
+            ui_review.stage_targets(root, run["approved_ui"], worker_directory)
+        else:
+            context["workspace_ownership"] = workspace.ownership(root)
+            context["design_candidates"] = ui_review.design_candidates(root)
+    if run.get("approved_ui"):
+        ui_review.verify_board(run["approved_ui"])
+        context["approved_ui"] = run["approved_ui"]
     lessons = knowledge.confirmed(db, owner.relative_to(root).as_posix())
     if lessons:
         context["verified_antipatterns"] = lessons
@@ -402,6 +453,8 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
               'blocked, decision, rework 결과에는 원인과 남은 조치를 한 문장으로 적은 reason을 포함한다. '
               'decision 또는 선택지 정리 단계에서는 question에 사용자에게 할 질문을, 실제 선택지가 있으면 options 문자열 배열에 넣는다. '
               'already_implemented는 구현 전 점검에서만 쓴다.')
+    if step["id"] == "ui-sync":
+        output += " 파일이 이미 승인 시안과 완전히 일치하면 unchanged_evidence에 실제 파일을 대조한 근거를 기록한다."
     if step["id"] == "implementation-plan":
         output += ' ok이면 plan에 순서대로 {"task":"구현 단위","verify":"완료 확인 방법"} 객체 배열을 넣는다.'
     if role in {"bug-analysis", "reviewer", "qa"}:
@@ -446,10 +499,23 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
                                          location=workers.location(folder), explain=True, **trace))
     observer = dict(root=str(root), run=run["id"], source=run["workflow"], worker=worker)
     stamp = pull_requests.snapshot(folder) if role in {"reviewer", "qa"} else None
-    response = invoke(runtime, folder, prompt, writable=writable, capture=True, observer=observer)
+    response = invoke(runtime, worker_directory, prompt, writable=writable or role == "ui-ux", capture=True, observer=observer)
     if response.returncode:
         raise ValueError(f"{runtime} 종료 코드 {response.returncode}. 실제 변경을 확인하고 재개하세요.")
     result = read_result(response.stdout.decode("utf-8"))
+    if step["id"] == "ui-preview" and result["status"] == "ok":
+        review = ui_review.render(worker_directory, folder, run.get("work_issue", ""))
+        review.update(design_targets=ui_review.design_targets(root, worker_directory),
+                      guide_revision=context["style_guide"]["revision"], version=worker_directory.name, status="검증 대기")
+        result["ui_preview"] = review
+    if step["id"] == "ui-design-review" and result["status"] in ("ok", "rework"):
+        ui_review.validation(result, run["ui_preview"], context["style_guide"], root)
+    if step["id"] == "ui-sync" and result["status"] == "ok":
+        targets = run["approved_ui"]["design_targets"]
+        result["sync"] = dict(directory=str(worker_directory), hashes={
+            n: ui_review.digest(ui_review.local_file(worker_directory, n).read_bytes()) for n in targets})
+        if result["sync"]["hashes"] == targets and not str(result.get("unchanged_evidence") or "").strip():
+            raise ValueError("팀 원본에 반영할 변경 또는 이미 일치한다는 검증 근거가 필요합니다.")
     result.pop("snapshot", None)
     if stamp and result["status"] == "ok" and pull_requests.snapshot(folder) == stamp:
         result["snapshot"] = stamp
@@ -485,8 +551,9 @@ def begin_policy_change(root, run, topic, decision):
     parent = {k: run[k] for k in ("workflow", "task", "steps", "cursor", "topic", "flags", "reworks")}
     implementation = next(i for i, step in enumerate(parent["steps"]) if step["id"] == "implement")
     revisit = next((i for i, step in enumerate(parent["steps"]) if step["id"] in
-                    {"implementation-design", "implementation-plan"} and parent["flags"].get(step.get("when"))), implementation)
+                    {"implementation-design", "ui-preview", "implementation-plan"} and parent["flags"].get(step.get("when"))), implementation)
     parent["cursor"] = min(parent["cursor"], revisit)
+    run.pop("approved_ui", None)
     parent["flags"]["implemented"] = False
     parent.update(decision=decision, start=len(run["history"]), requested_by=(run.get("current") or {}).get("worker"))
     policy_steps = [s for s in steps("policy-change") if s["id"] not in {"issue-draft", "issue-publish"}]
@@ -536,6 +603,10 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                 continue
             if "approval" in step:
                 run.update(state="waiting", current={"step": step["id"]}, reason=step["approval"], approval=True)
+                if step["id"] == "ui-approval":
+                    run["reason"] += "\n" + Path(run["ui_preview"]["path"]).as_uri()
+                elif step["id"] == "ui-sync-choice":
+                    run["reason"] += "\n" + "\n".join(run["approved_ui"]["design_targets"]) + "\n반영 / 건너뛰기"
                 record(db, root, run, "질문 전달 대기 · " + run["reason"])
                 return
             if step.get("action") == "return-to-implementation":
@@ -565,9 +636,36 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                     record(db, root, run, "공용 QA 환경 사용 순서 대기 · " + resource)
                     stage_locks.enter_context(lock(root, "qa:" + resource, wait=True))
                     record(db, root, run, "공용 QA 환경 확보 · " + resource)
-                result = execute_step(db, root, run, step, invoke, settings, locks, held)
+                if step["id"] == "ui-sync" and run.get("pending_ui_sync"):
+                    result = run["pending_ui_sync"]
+                else:
+                    result = execute_step(db, root, run, step, invoke, settings, locks, held)
+                if step["id"] == "ui-sync" and result["status"] == "ok":
+                    run["pending_ui_sync"] = result
+                    record(db, root, run, "승인된 팀 시안 반영 준비")
+                    sync = result["sync"]
+                    for name in sorted(sync["hashes"]):
+                        stage_locks.enter_context(lock(root, "ui-target:" + name))
+                    ui_review.apply_targets(root, run["approved_ui"], Path(sync["directory"]), sync["hashes"])
+                    run.pop("pending_ui_sync")
+                    result["summary"] += " · 반영 경로 " + ", ".join(sync["hashes"])
             status, detail = result["status"], result["summary"]
             item = dict(step=step["id"], status=status, summary=detail)
+            if step["id"] == "ui-preview" and status == "ok":
+                run.pop("approved_ui", None)
+                run["ui_preview"] = item["ui_preview"] = result["ui_preview"]
+                run["flags"].update(ui_has_target=bool(run["ui_preview"]["design_targets"]), ui_sync=False)
+            if step["id"] == "ui-design-review" and status in {"ok", "rework"}:
+                item["validation"] = result["validation"]
+                run["ui_preview"].update(status="검토 대기" if status == "ok" else "검증 수정 요청",
+                                         validation=result["validation"], reviewer=run["current"]["worker"])
+            if result.get("decision_kind") == "ui" and status == "decision" and step["agent"] in {"developer", "reviewer", "qa"} and any(s["id"] == "ui-preview" for s in run["steps"]):
+                run["history"].append(item)
+                run["flags"].update(ui_review=True, implemented=False)
+                run.pop("approved_ui", None)
+                run["cursor"] = next(i for i, s in enumerate(run["steps"]) if s["id"] == "ui-preview")
+                record(db, root, run, "화면 변경 발견 · 시안 검토로 이동", worker_result=True)
+                continue
             if step["agent"] in {"bug-analysis", "reviewer", "qa"} and result.get("antipatterns"):
                 item["antipatterns"] = knowledge.proposals(result["antipatterns"])
                 item["project"] = destination(root, run)[0].relative_to(root).as_posix()
@@ -598,7 +696,7 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                 item["report"] = result["report"]
             if "draft" in result and step["id"] == "issue-draft":
                 item.update(draft=result["draft"], fields=result["fields"])
-            item["worker"] = run["current"]["worker"]
+            item["worker"] = run["current"].get("worker")
             run["history"].append(item)
             if status == "decision" and result.get("decision_kind") == "policy" and run["workflow"] in ("implementation", "bug-fix"):
                 run["pending_policy"] = {"topic": result.get("policy_topic")}
@@ -608,12 +706,13 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                 return
             if status == "rework":
                 target = step.get("retry")
-                if not target or run["reworks"] >= 3:
+                counter = "ui_reworks" if step["id"] == "ui-design-review" else "reworks"
+                if not target or run.get(counter, 0) >= 3:
                     limit = "자동 재작업 3회 소진" if target else "자동 재작업 단계 미지정"
                     run.update(state="waiting", reason=f"{limit} · {detail}", approval=True)
                     record(db, root, run, "질문 전달 대기", worker_result=True)
                     return
-                run["reworks"] += 1
+                run[counter] = run.get(counter, 0) + 1
                 run["flags"]["implemented"] = False
                 run["cursor"] = next(i for i, s in enumerate(run["steps"]) if s["id"] == target)
                 record(db, root, run, "재작업 → " + activity.STEPS.get(target, target), worker_result=True)
@@ -637,6 +736,8 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                     return
                 if route != "inquiry":
                     run["steps"] = steps(route)
+                    if route == "ui-review":
+                        run["flags"]["ui_review"] = True
                     if run["flags"].get("publish_issue") and not any(s["id"] == "issue-publish" for s in run["steps"]):
                         run["steps"].extend(steps("issue-create"))
                     run["router_worker"] = item["worker"]
@@ -701,12 +802,63 @@ def command_once(args, root, default_project, invoke, settings):
             if project_rules:
                 brief["project_rules"] = project_rules
                 brief["procedure"] += "\n" + rules.prompt(project_rules)
+        if brief.get("agent") in {"ui-ux", "ui-ux-reviewer"}:
+            brief["style_guide"] = style_guide.context(root, owner)
         brief["working_directory"] = str(owner)
         brief["common_instructions"] = (PLUGIN / "AGENTS.md").read_text(encoding="utf-8")
         emit(brief)
         return 0
     db = database(root)
     try:
+        if op == "ui-reviews":
+            rows = ui_review.archived(db, args.issue)
+            for row in rows:
+                row["path"] = str(workspace.state_dir(root) / "runtime/ui-reviews" / row["path"])
+            emit(rows)
+            return 0
+        if op == "ui-import":
+            if not args.run_id.strip() or not re.fullmatch(r"[0-9a-f]{64}", args.approved_revision or "0"*64):
+                raise ValueError("Orca Run ID와 검토한 판의 SHA-256을 확인하세요.")
+            run_id = "orca:" + args.run_id
+            if args.issue_url:
+                issues.linked_issue(args.issue_url)
+            review = ui_review.render(args.directory.resolve(), args.source.resolve(), args.issue_url or "")
+            version = review["revision"]
+            if args.approved_revision and args.approved_revision != version:
+                raise ValueError("사용자가 검토한 화면과 가져오는 판이 다릅니다.")
+            if args.approved_revision:
+                if not args.validation_file:
+                    raise ValueError("승인 등록에는 독립 검증 워커의 --validation-file이 필요합니다.")
+                report = workspace.read_object(args.validation_file)
+                if report.get("status") != "ok":
+                    raise ValueError("시안 검증을 통과한 판만 승인 등록할 수 있습니다.")
+                guide_owner = default_project
+                if getattr(args, "project", None):
+                    guide_owner = workspace.local_path(root, args.project, directory=True)
+                elif root == args.source.resolve() or root in args.source.resolve().parents:
+                    guide_owner = args.source.resolve()
+                ui_review.validation(report, review, style_guide.context(root, guide_owner), root)
+            archive = workspace.state_dir(root) / "runtime/ui-reviews"
+            target = archive / hashlib.sha256(run_id.encode()).hexdigest() / version / "comparison.html"
+            if target.resolve() != target:
+                raise ValueError("시안 저장 경로를 확인하세요.")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            data = Path(review["path"]).read_bytes()
+            with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as out:
+                out.write(data)
+            Path(out.name).replace(target)
+            status = "승인" if args.approved_revision else "검토 대기"
+            with db:
+                if args.approved_revision:
+                    db.execute("INSERT OR REPLACE INTO ui_validations VALUES(?,?,?)",
+                               (run_id, version, json.dumps(report["validation"], ensure_ascii=False)))
+                if args.issue_url:
+                    store_run_issue(db, run_id, args.issue_url, "assigned")
+                db.execute("""INSERT INTO ui_reviews VALUES(?,?,?,?,?) ON CONFLICT(run, version)
+                           DO UPDATE SET status=CASE WHEN excluded.status='승인' THEN excluded.status ELSE ui_reviews.status END""",
+                           (run_id,version,version,str(target.relative_to(archive)),status))
+            emit(dict(run=run_id, revision=version, path=str(target)))
+            return 0
         if op == "knowledge":
             project = workspace.local_path(root, args.project, directory=True) if args.project else default_project
             key = project.relative_to(root).as_posix()
@@ -857,6 +1009,8 @@ def command_once(args, root, default_project, invoke, settings):
                 run = load(db, args.id)
                 if run["state"] not in {"completed", "cancelled"}:
                     run.update(state="cancelled", reason=args.reason)
+                    if run.get("ui_preview", {}).get("status") in {"검토 대기", "검증 대기"}:
+                        run["ui_preview"]["status"] = "취소"
                     record(db, root, run, "실행 취소")
                 emit(summary(run, root))
             return 0
@@ -867,6 +1021,10 @@ def command_once(args, root, default_project, invoke, settings):
                        task=args.task, steps=[ROUTE] if args.name == "auto" else steps(args.name),
                        project=project, isolate=args.worktree, history=[], cursor=0, flags={},
                        state="ready", current=None, reworks=0, reason="")
+            if args.name == "ui-review":
+                run["flags"]["ui_review"] = True
+            if getattr(args, "ui_runtime", None):
+                run["ui_runtime"] = args.ui_runtime
             if args.qa_resource:
                 run["qa_resource"] = args.qa_resource.strip()
             if args.issue_url:
@@ -892,7 +1050,32 @@ def command_once(args, root, default_project, invoke, settings):
                 if not args.answer.strip():
                     raise ValueError("재개 근거를 입력하세요.")
                 needs_approval = activity.needs_approval(run)
-                if needs_approval and not args.approve:
+                revising = getattr(args, "revise", False)
+                ui_gate = (run.get("current") or {}).get("step") == "ui-approval" and run["state"] == "waiting"
+                sync_choice = (run.get("current") or {}).get("step") == "ui-sync-choice" and run["state"] == "waiting"
+                if sync_choice:
+                    if args.request_id != run.get("request_id") or not args.approve or args.answer.strip() not in {"반영", "건너뛰기"}:
+                        raise ValueError("현재 질문 ID와 --approve, --answer 반영 또는 건너뛰기가 필요합니다.")
+                    run["flags"]["ui_sync"] = args.answer.strip() == "반영"
+                    if run["flags"]["ui_sync"]:
+                        for name, sha in run["approved_ui"]["design_targets"].items():
+                            if ui_review.digest(ui_review.local_file(root, name).read_bytes()) != sha:
+                                raise ValueError(f"팀 원본 변경 확인 필요: {name}. 건너뛰거나 새 시안으로 재검토하세요.")
+                if revising and (not ui_gate or args.approve):
+                    raise ValueError("화면 승인 대기에서 --approve 또는 --revise 하나를 선택하세요.")
+                if ui_gate and args.request_id != run.get("request_id"):
+                    raise ValueError("현재 시안의 --request-id를 지정하세요.")
+                if ui_gate and args.approve:
+                    if args.answer.strip() not in {"승인", "/approve"}:
+                        raise ValueError("사용자가 해당 판을 승인하면 --answer 승인, 수정 의견은 --revise로 전달하세요.")
+                    preview = run["ui_preview"]
+                    if any(s["id"] == "ui-design-review" for s in run["steps"]):
+                        guide = style_guide.context(root, destination(root, run)[0])
+                        ui_review.validation(dict(status="ok", validation=preview.get("validation")), preview, guide, root)
+                    ui_review.verify(preview, Path(run["directory"]))
+                    run["ui_preview"]["status"] = "승인"
+                    run["approved_ui"] = run["ui_preview"]
+                if needs_approval and not (args.approve or revising):
                     raise ValueError("사용자가 확정한 결정은 --approve와 함께 기록하세요. 거절은 workflow cancel로 종료하세요.")
                 policy_change = args.policy_change or run.get("pending_policy") is not None
                 if policy_change and not (run["workflow"] in ("implementation", "bug-fix")
@@ -909,17 +1092,25 @@ def command_once(args, root, default_project, invoke, settings):
                         raise ValueError("진행 중인 정책의 소유 대상을 바꿀 수 없습니다.")
                     run["topic"] = args.topic
                 step = run["steps"][run["cursor"]] if run["cursor"] < len(run["steps"]) else {}
-                run["history"].append(dict(step=step.get("id"), status="user", summary=args.answer, approved=needs_approval))
+                run["history"].append(dict(step=step.get("id"), status="user", summary=args.answer, approved=needs_approval and not revising))
                 if policy_change:
                     topic = args.topic or (run.get("pending_policy") or {}).get("topic") or run["topic"]
                     begin_policy_change(root, run, topic, args.answer)
+                elif revising:
+                    run["ui_reworks"] = 0
+                    run["ui_preview"]["status"] = "수정 요청"
+                    run.pop("approved_ui", None)
+                    run["cursor"] = next(i for i,s in enumerate(run["steps"]) if s["id"] == "ui-preview")
+                elif step["id"] == "ui-design-review" and run["ui_preview"]["status"] == "검증 수정 요청" and run.get("ui_reworks", 0) >= 3:
+                    run["ui_reworks"] = 0
+                    run["cursor"] = next(i for i, s in enumerate(run["steps"]) if s["id"] == "ui-preview")
                 elif "approval" in step and run["state"] == "waiting":
                     run["cursor"] += 1
                 run.pop("question_shown", None)
                 run.pop("request_id", None)
                 run.update(state="ready", reason="", approval=False)
             transition = "오케스트레이터 시작" if op == "start" else "오케스트레이터 재개 · " + args.answer
-            if op == "resume" and needs_approval:
+            if op == "resume" and needs_approval and not revising:
                 transition = "오케스트레이터 재개 · 사용자 승인 반영 · " + args.answer
             if op == "resume" and policy_change:
                 transition = f"사용자 정책 결정 승인 · {run['topic']} · {args.answer} → 정책 변경 흐름 시작"
@@ -931,6 +1122,9 @@ def command_once(args, root, default_project, invoke, settings):
                 result.update(approval_request=question, request_id=run.get("request_id"),
                               waiting_for="question_delivery")
                 if sys.stdin.isatty() and sys.stderr.isatty():
+                    if (run.get("current") or {}).get("step") == "ui-approval":
+                        import webbrowser
+                        webbrowser.open(Path(run["ui_preview"]["path"]).as_uri())
                     print(f"\n[{run_id}] {question}\n결정 내용을 입력하세요 (실행 취소: /cancel).", file=sys.stderr, flush=True)
                     run["question_shown"] = "terminal"
                     record(db, root, run, "사람 승인 요청 · 터미널 입력 대기")
@@ -944,16 +1138,29 @@ def command_once(args, root, default_project, invoke, settings):
                         return 0
                     last = (run["history"] or [{}])[-1]
                     is_rework = last.get("status") == "rework"
+                    if (run.get("current") or {}).get("step") == "ui-sync-choice":
+                        while reply not in {"반영", "건너뛰기", "/cancel"}:
+                            print("반영 또는 건너뛰기를 선택하세요.", file=sys.stderr, flush=True)
+                            try:
+                                reply = input("> ").strip()
+                            except (EOFError, KeyboardInterrupt):
+                                run.pop("question_shown", None)
+                                record(db, root, run, "질문 입력 종료 · 미응답")
+                                return 0
                     if reply == "/cancel" or (is_rework and reply.upper() == "B"):
                         run.update(state="cancelled", reason="사용자가 터미널에서 실행 취소")
+                        if run.get("ui_preview", {}).get("status") in {"검토 대기", "검증 대기"}:
+                            run["ui_preview"]["status"] = "취소"
                         record(db, root, run, "실행 취소 · 사용자 답변")
                         return 0
+                    ui_gate = (run.get("current") or {}).get("step") == "ui-approval"
+                    revise = ui_gate and reply not in {"/approve", "승인"}
                     choices = last.get("options") or []
                     if len(reply) == 1 and "A" <= reply.upper() < chr(65 + len(choices)):
                         reply = choices[ord(reply.upper()) - 65]
                     elif is_rework and reply.upper() == "A":
                         reply = "같은 단계 재검토 승인"
-                    return argparse.Namespace(operation="resume", id=run_id, answer=reply, approve=True,
+                    return argparse.Namespace(operation="resume", id=run_id, answer=reply, approve=not revise, revise=revise,
                                               policy_change=False, topic=None, issue_url=None,
                                               request_id=run["request_id"], retry_unconfirmed=False)
             emit(result)

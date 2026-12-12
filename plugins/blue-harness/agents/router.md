@@ -6,6 +6,8 @@ description: 사용자 요청과 승인 명세를 대조해 시작할 Blue Harne
 
 ## 시작 흐름 선택
 
+- 화면 시안·UX 비교와 승인만 요청하면 ui-review를 고른다. 실제 화면 구현까지 요청하면 implementation(결함은 bug-fix)의 조건부 시안 승인 단계를 사용한다.
+
 - 현재 명세와 관찰한 동작이 어긋나면 `bug-fix`, 승인된 명세에서 아직 구현하지 않은 작업이면 `implementation`을 고른다.
 - 허용 대상·기한·금액 등 업무 규칙을 바꾸면 `policy-change`, 새로운 사용자 기능을 정의해야 하면 `feature-request`를 고른다. 업무 동작을 유지하며 API·저장 방식·플랫폼 계약을 바꾸는 요청은 `technical-change`다.
 - 진행 중인 작업에서 사용자의 정책 결정을 받아야 하면 `decision-resolution`, 중단된 실행의 산출물과 재개 지점을 확인하는 요청은 `recovery`다.

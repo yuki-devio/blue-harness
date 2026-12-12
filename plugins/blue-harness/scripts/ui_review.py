@@ -1,0 +1,319 @@
+"""실제 화면 캡처와 상태 전이를 검증하고 오프라인 화면 비교서를 만든다."""
+import argparse
+import base64
+import hashlib
+from html import escape
+import json
+from pathlib import Path
+import re
+import os
+import shutil
+import zlib
+import stat
+import struct
+import tempfile
+
+from ui_html import SourcePage
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def required(obj, key):
+    value = obj.get(key) if isinstance(obj, dict) else None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"화면 비교서에 {key} 문자열이 필요합니다.")
+    return value.strip()
+
+
+def local_file(root, name):
+    path = root / name
+    if Path(name).is_absolute() or ".." in Path(name).parts or path.resolve() != path or not path.is_file():
+        raise ValueError(f"화면 비교 자료의 상대 경로를 확인하세요: {name}")
+    return path
+
+
+def capture(directory, name, viewport, *, bundle=False):
+    path = local_file(directory, name)
+    if path.stat().st_size > 20 * 1024 * 1024:
+        raise ValueError("화면 캡처 한 장의 크기는 최대 20 MiB입니다.")
+    data = path.read_bytes()
+    if path.suffix.lower() == ".html":
+        if not isinstance(viewport, list) or len(viewport) != 2 or not all(type(n) is int and 1 <= n <= 12000 for n in viewport):
+            raise ValueError("소스 렌더링에는 실제 뷰포트 [너비,높이]가 필요합니다.")
+        if not data.strip():
+            raise ValueError("소스 HTML이 비어 있습니다.")
+        data.decode("utf-8")
+        return SourcePage(directory).bundle(path) if bundle else data, tuple(viewport)
+    if len(data) < 45 or not (data.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR") and data.endswith(b"IEND\xaeB`\x82")):
+        raise ValueError(f"실행 화면에서 캡처한 PNG가 필요합니다: {name}")
+    width, height = struct.unpack(">II", data[16:24])
+    offset = 8
+    has_pixels = False
+    while offset < len(data):
+        if offset + 12 > len(data):
+            raise ValueError("PNG 데이터가 잘렸습니다.")
+        length = int.from_bytes(data[offset:offset+4], "big")
+        end = offset + 8 + length
+        if end + 4 > len(data) or zlib.crc32(data[offset+4:end]) != int.from_bytes(data[end:end+4], "big"):
+            raise ValueError("PNG 캡처가 손상되었습니다.")
+        has_pixels |= data[offset+4:offset+8] == b"IDAT" and length > 0
+        offset = end + 4
+    if not width or not height or not has_pixels:
+        raise ValueError("빈 화면 캡처입니다.")
+    return data, (width, height)
+
+
+def figure(image, title, boxes, size):
+    overlays = []
+    if not isinstance(boxes, list):
+        raise ValueError("표시 영역 배열이 필요합니다.")
+    for box in boxes:
+        if not isinstance(box, list) or len(box) != 4 or not all(type(n) in (int, float) for n in box):
+            raise ValueError("표시 영역에는 백분율 x, y, 너비, 높이가 필요합니다.")
+        x, y, w, h = box
+        if not (0 <= x < 100 and 0 <= y < 100 and 0 < w <= 100-x and 0 < h <= 100-y):
+            raise ValueError("빨간 테두리가 화면 범위를 벗어납니다.")
+        overlays.append(f'<i style="left:{x}%;top:{y}%;width:{w}%;height:{h}%"></i>')
+    if image.startswith(b"\x89PNG"):
+        encoded = base64.b64encode(image).decode("ascii")
+        visual = f'<img alt="{title}" src="data:image/png;base64,{encoded}">'
+        mode = "실행 화면 캡처"
+    else:
+        width, height = size
+        policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'"
+        doc = image.decode("utf-8")
+        doctype = re.match(r"\s*<!doctype[^>]*>", doc, re.I)
+        at = doctype.end() if doctype else 0
+        doc = doc[:at] + '<meta http-equiv="Content-Security-Policy" content="' + policy + '">' + doc[at:]
+        visual = (f'<svg viewBox="0 0 {width} {height}"><foreignObject width="{width}" height="{height}">'
+                  f'<iframe sandbox="" tabindex="-1" title="{title}" width="{width}" height="{height}" '
+                  f'srcdoc="{escape(doc, quote=True)}"></iframe></foreignObject></svg>')
+        mode = "소스 HTML 렌더링"
+    return f'<figure><figcaption>{title} · {mode}</figcaption><div class="shot">' + visual + "".join(overlays) + "</div></figure>"
+
+
+def render(directory, source, issue=""):
+    spec = json.loads(local_file(directory, "screens.json").read_text(encoding="utf-8"))
+    evidence = required(spec, "capture_evidence")
+    files = spec.get("source_files")
+    if not isinstance(files, list) or not files or not all(isinstance(name, str) for name in files):
+        raise ValueError("기존 화면 또는 디자인 가이드의 실제 source_files가 필요합니다.")
+    hashes = {name: digest(local_file(source, name).read_bytes()) for name in files}
+    states = spec.get("states")
+    if not isinstance(states, list) or not states:
+        raise ValueError("검토할 화면 상태가 없습니다.")
+    ids = [required(s, "id") for s in states]
+    if len(set(ids)) != len(ids) or not all(re.fullmatch(r"[A-Za-z0-9_-]+", key) for key in ids):
+        raise ValueError("화면 상태마다 고유한 영문·숫자 ID가 필요합니다.")
+    sections = []
+    for state in states:
+        key = state["id"]
+        title = escape(required(state, "title"))
+        description = escape(required(state, "description"))
+        trigger = escape(required(state, "trigger"))
+        kind = required(state, "kind")
+        proposed, size = capture(directory, required(state, "after"), state.get("viewport"), bundle=True)
+        boxes = state.get("regions")
+        if not isinstance(boxes, list) or not boxes:
+            raise ValueError("각 시안의 수정 범위를 regions에 표시하세요.")
+        if kind == "existing":
+            before, original_size = capture(directory, required(state, "before"), state.get("viewport"))
+            receipt_name = str(Path(state["before"]).with_suffix(".capture.json"))
+            receipt = json.loads(local_file(directory, receipt_name).read_text(encoding="utf-8"))
+            if not isinstance(receipt, dict) or receipt.get("source") != str(source) or receipt.get("sha256") != digest(before):
+                raise ValueError("기존 화면의 소스 위치 또는 캡처 근거가 일치하지 않습니다.")
+            files_at_capture = receipt.get("files")
+            if not isinstance(files_at_capture, dict) or not files_at_capture or any(
+                    digest(local_file(source, name).read_bytes()) != sha for name, sha in files_at_capture.items()):
+                raise ValueError("기존 화면 캡처 이후 소스가 바뀌었거나 근거 파일이 빠졌습니다.")
+            hashes.update(files_at_capture)
+            if original_size != size:
+                raise ValueError("같은 기기·뷰포트와 배율로 기존 화면과 시안을 캡처하세요.")
+            left = figure(before, "현재 화면", state.get("before_regions", []), original_size)
+        elif kind == "new" and not state.get("before"):
+            left = '<figure><figcaption>신규 화면</figcaption><p>기존 화면 없음</p></figure>'
+        else:
+            raise ValueError("화면 종류는 existing 또는 new입니다. 신규 화면에는 기존 캡처를 넣지 마세요.")
+        links = []
+        transitions = state.get("transitions")
+        if not isinstance(transitions, list):
+            raise ValueError("상태별 transitions 배열이 필요합니다. 종료 상태는 빈 배열입니다.")
+        for edge in transitions:
+            target = required(edge, "to")
+            if target not in ids:
+                raise ValueError(f"연결할 화면 상태가 없습니다: {target}")
+            label = escape(required(states[ids.index(target)], "title"))
+            links.append(f'<li>{escape(required(edge,"action"))} → <a href="#{target}">{label}</a></li>')
+        sections.append(f'<section id="{key}"><h2>{title}</h2><p>{description}</p><p>진입 동작 · {trigger}</p>'
+                        + '<div class="pair">' + left + figure(proposed, "변경 시안", boxes, size) + '</div>'
+                        + ('<ul>' + ''.join(links) + '</ul>' if links else '<p>이 흐름의 종료 상태</p>') + '</section>')
+    nav = ' · '.join(f'<a href="#{s["id"]}">{escape(s["title"])}</a>' for s in states)
+    style = ('*{box-sizing:border-box}body{font:16px/1.5 system-ui;margin:2vw;color:#182135}section{padding:20px 0;border-top:1px solid #aaa}'
+             '.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}figure{margin:0;background:#f3f5f8;padding:8px}'
+             'figcaption{font-weight:700}.shot{position:relative}.shot img,.shot svg{width:100%;display:block}.shot iframe{border:0;pointer-events:none}.shot i{position:absolute;border:3px solid #e11;pointer-events:none}')
+    board = ('<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+             '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; frame-src about:; img-src data:; font-src data:; style-src \'unsafe-inline\'">'
+              '<title>화면 변경 검토</title><style>' + style + '</style><main><h1>화면 변경 검토</h1>'
+             + ('<p>담당 이슈 · ' + escape(issue) + '</p>' if issue else '') + '<nav>' + nav +
+             '</nav><details><summary>실행·캡처 근거</summary><p>' + escape(evidence) + '</p><pre>' +
+             escape("\n".join(f"{name} · {sha}" for name, sha in hashes.items())) + '</pre></details>' + ''.join(sections) + '</main></html>').encode()
+    path = directory / "comparison.html"
+    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as stream:
+        stream.write(board)
+    Path(stream.name).replace(path)
+    return dict(path=str(path), revision=digest(board), source_files=hashes, states=ids)
+
+
+def verify_board(review):
+    path = Path(review["path"])
+    if path.resolve() != path or digest(path.read_bytes()) != review["revision"]:
+        raise ValueError("비교서가 변경되었습니다. 수정 요청으로 새 시안을 생성하세요.")
+
+
+def verify(review, source):
+    verify_board(review)
+    for name, expected in review["source_files"].items():
+        if digest(local_file(source, name).read_bytes()) != expected:
+            raise ValueError("검토 중 화면 원본이 바뀌었습니다. 수정 요청으로 다시 캡처하세요.")
+
+
+def validation(result, preview, guide, root):
+    from urllib.parse import urlsplit
+    data = result.get("validation")
+    if not isinstance(data, dict) or data.get("revision") != preview["revision"] or data.get("guide_revision") != guide["revision"]:
+        raise ValueError("현재 시안과 스타일 가이드 판에 대응하는 독립 검증 결과가 필요합니다.")
+    checks = data.get("checks")
+    if not isinstance(checks, dict) or set(checks) != set(preview["states"]):
+        raise ValueError("모든 화면 상태에 대한 독립 검증 근거가 필요합니다.")
+    for state in preview["states"]:
+        required(checks, state)
+    refs = data.get("comparisons")
+    if not isinstance(refs, list) or not refs:
+        raise ValueError("실제 서비스의 화면·동작을 대조한 출처와 관찰 결과가 필요합니다.")
+    for ref in refs:
+        required(ref, "service")
+        required(ref, "observation")
+        source = required(ref, "source")
+        url = urlsplit(source)
+        if not (url.scheme in ("http", "https") and url.hostname):
+            local_file(root, source)
+    findings = data.get("findings")
+    if not isinstance(findings, list) or bool(findings) != (result["status"] == "rework"):
+        raise ValueError("수정 지적이 있는 판은 재작업 후 검증하세요.")
+    for finding in findings:
+        if required(finding, "state") not in checks:
+            raise ValueError("지적 대상 화면 상태를 확인하세요.")
+        required(finding, "problem")
+        required(finding, "fix")
+    return data
+
+
+def design_candidates(root):
+    import workspace
+    configured = workspace.ownership(root).get("projects", {})
+    candidates = set()
+    for project in configured.values():
+        for label, document in project.get("documents", {}).items():
+            if re.search(r"시안|화면|와이어|wireframe|mockup|디자인|prototype|screen", label, re.I):
+                candidates.update(document.get("examples", []))
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in workspace.SKIP and
+                   not (Path(folder) / d).is_symlink()]
+        for name in files:
+            path = Path(folder) / name
+            if path.is_symlink():
+                continue
+            relative = path.relative_to(root).as_posix()
+            if path.suffix.lower() in {".pen", ".fig", ".sketch"} or (
+                path.suffix.lower() in {".html", ".htm", ".md", ".pdf", ".svg", ".png"} and
+                re.search(r"시안|화면설계|화면정의|wireframes?|mockups?|prototypes?|screen[-_]design", relative, re.I)
+            ):
+                candidates.add(relative)
+    return sorted(candidates)
+
+
+def design_targets(root, directory):
+    spec = json.loads(local_file(directory, "screens.json").read_text(encoding="utf-8"))
+    paths = spec.get("design_targets")
+    if not isinstance(paths, list):
+        raise ValueError("확인한 기존 팀 시안을 design_targets 배열에 기록하세요. 없으면 []입니다.")
+    targets = {}
+    for name in paths:
+        if not isinstance(name, str) or any(p.startswith(".") for p in Path(name).parts):
+            raise ValueError("기존 팀 시안의 워크스페이스 상대 경로가 필요합니다.")
+        path = local_file(root, name)
+        if path.suffix.lower() not in {".pen", ".fig", ".sketch", ".html", ".htm", ".md", ".mdx", ".svg", ".png",
+                                       ".jpg", ".webp", ".pdf", ".xd", ".drawio", ".pptx"} and name not in design_candidates(root):
+            raise ValueError("팀 시안 파일의 형식을 확인하세요.")
+        targets[name] = digest(path.read_bytes())
+    return targets
+
+
+def stage_targets(root, review, staging):
+    for name, expected in review["design_targets"].items():
+        source = local_file(root, name)
+        if digest(source.read_bytes()) != expected:
+            raise ValueError(f"팀 시안이 검토 중 변경되었습니다. 새 판으로 재검토하세요: {name}")
+        target = staging / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+
+
+def apply_targets(root, review, staging, hashes):
+    for name, expected in review["design_targets"].items():
+        target = local_file(root, name)
+        data = local_file(staging, name).read_bytes()
+        if digest(data) != hashes[name]:
+            raise ValueError("검토용 작업 사본이 변경되었습니다.")
+        current = digest(target.read_bytes())
+        if current == hashes[name]:
+            continue
+        if current != expected:
+            raise ValueError(f"팀 시안이 변경되었습니다. 덮어쓰기 전에 다시 확인하세요: {name}")
+        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as out:
+            temp = Path(out.name)
+            out.write(data)
+        try:
+            os.chmod(temp, stat.S_IMODE(target.stat().st_mode))
+            temp.replace(target)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def archived(db, query=""):
+    if not db or not db.execute("SELECT 1 FROM sqlite_master WHERE name='ui_reviews'").fetchone():
+        return []
+    sql = """SELECT u.run,u.version,u.revision,u.path,u.status,i.repository,i.number
+             FROM ui_reviews u LEFT JOIN run_issues i ON i.run=u.run"""
+    args = []
+    if query:
+        match = re.fullmatch(r"(?:(?:https://github[.]com/)?([\w.-]+/[\w.-]+)(?:/issues/|#)|#?)([1-9][0-9]*)/?", query.strip())
+        if not match:
+            return []
+        repo, number = match.groups()
+        sql += " WHERE i.number=?"
+        args.append(number)
+        if repo:
+            sql += " AND i.repository=? COLLATE NOCASE"
+            args.append(repo)
+    keys = ("run", "version", "revision", "path", "status", "repository", "number")
+    has_reports = db.execute("SELECT 1 FROM sqlite_master WHERE name='ui_validations'").fetchone()
+    if has_reports:
+        sql = sql.replace(" FROM ui_reviews", ",v.report FROM ui_reviews").replace(" LEFT JOIN run_issues", " LEFT JOIN ui_validations v ON v.run=u.run AND v.version=u.version LEFT JOIN run_issues")
+    items = []
+    for row in db.execute(sql + " ORDER BY u.rowid DESC", args):
+        item = dict(zip(keys, row))
+        if has_reports and row[-1]:
+            item["validation"] = json.loads(row[-1])
+        items.append(item)
+    return items
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--directory", type=Path, required=True)
+    parser.add_argument("--source", type=Path, required=True)
+    args = parser.parse_args()
+    print(json.dumps(render(args.directory.resolve(), args.source.resolve()), ensure_ascii=False))

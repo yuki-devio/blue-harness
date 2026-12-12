@@ -186,6 +186,28 @@ class HarnessTest(unittest.TestCase):
         self.assertFalse((agents / "blue_planner.toml").exists())
         self.assertEqual(edited.read_text(), "custom content")
 
+    def test_project_style_guides_keep_developer_choices_and_scoped_sources(self):
+        for name, color in (("web", "navy"), ("mobile", "teal")):
+            folder = self.root / name
+            folder.mkdir()
+            (folder / "package.json").write_text('{"dependencies":{"react":"*"}}')
+            (folder / "theme.css").write_text(".button { color: " + color + "; padding: 12px }")
+        def guides():
+            index = json.loads(self.invoke("init", "--scan-only", str(self.root)).stdout)
+            return {p["path"]: self.root / p["style_guide"] for p in index["projects"] if "style_guide" in p}
+        files = guides()
+        guide = files["web"]
+        web_reference = guide.with_name("reference.md")
+        self.assertIn("navy", web_reference.read_text())
+        self.assertNotIn("teal", web_reference.read_text())
+        self.assertNotEqual(guide, files["mobile"])
+        guide.write_text("밀집 테이블 버튼은 작은 변형 사용")
+        (self.root / "web/theme.css").write_text(".button { padding: 16px }")
+        self.assertEqual(guide, guides()["web"])
+        self.assertIn("16px", web_reference.read_text())
+        self.assertNotIn("navy", web_reference.read_text())
+        self.assertEqual(guide.read_text(), "밀집 테이블 버튼은 작은 변형 사용")
+
     def test_multi_project_workspace(self):
         # The umbrella directory is not a Git repo, and its project names do not encode roles.
         umbrella = self.root.parent / "product suite"

@@ -303,18 +303,42 @@ python3 "$BLUE_RUNNER" workflow cancel <실행ID> --reason '정책 변경 철회
 | feature-request | 영향 분석, 요구사항·조건부 설계, 계획, 문서 리뷰, 이슈 초안 |
 | policy-change | 원본·영향 분석, 정책 반영, 조건부 설계, 인수 조건, 조건부 계획, 리뷰, 이슈 초안 |
 | technical-change | 기술 영향 분석, 설계 반영, 리뷰, 후속 작업 초안 |
-| implementation | 구현 전 점검, 구현 및 로컬 검사, 독립 리뷰, QA |
+| implementation | 구현 전 점검, 조건부 기술 설계·화면 시안 승인·구현 계획, 구현, 리뷰, QA |
+| ui-review | 실제 화면과 상태별 시안 비교 → 독립 UI/UX 검증·재작업 → 사용자 승인 또는 수정 → 기존 팀 시안이 있을 때 반영 여부 선택 |
 | bug-fix | 재현 후 implementation 단계 실행 |
 | decision-resolution | 선택지 분석, 사용자 결정 대기, 같은 실행에서 policy-change 단계 진행 |
 | recovery | 중단된 실행의 코드·문서 상태 확인, 원래 실행을 위한 재개 계획 |
 
 `workflow start auto --task '...'`는 router 에이전트로 업무를 분류한다. 명확한 업무는 이름을 직접 지정할 수 있다. 구현·기획 작업에는 `--project`로 대상 프로젝트 상대 경로를 지정한다. `--worktree`는 명시적으로 요청할 때 해당 저장소의 현재 커밋에서 별도 로컬 브랜치와 worktree를 만든다. 기존 미커밋 작업이 필요하면 현재 경로에서 실행한다. 이슈 게시 요청은 GitHub 이슈 생성과 번호·링크 반환까지 수행한다. PR 병합, 배포, Discord, 상시 스케줄러는 별도 운영 연동 범위다.
 
+### 프로젝트별 스타일 가이드
+
+`init`은 프로젝트 경계를 기준으로 스타일 문서, 디자인 토큰, 테마, 컴포넌트 스타일을 조사한다. 공용 기획 저장소의 가이드는 실제로 사용하는 앱의 `ownership.json` 프로젝트 항목에 스타일 가이드 문서로 연결할 수 있다. **대시보드 → 스타일 가이드**에서 프로젝트를 찾아 개발자 편집 경로와 근거를 확인한다.
+
+| 로컬 파일 | 관리 방식 |
+| --- | --- |
+| `reference.md` | 스캔 시 실제 파일·값과 공통 지침을 갱신한다. |
+| `project.md` | 전체 init의 분석 에이전트가 화면 역할별 토큰·사용 사례를 정리한다. |
+| `guide.md` | 개발자가 버튼·문구·간격 규칙과 화면별 예외를 편집한다. 재초기화해도 보존한다. |
+
+예를 들어 “모바일 오류 안내는 입력 바로 아래에 두고 이 폼의 필드 간격 토큰을 적용한다”를 해당 앱의 `guide.md`에 기록한다. 다음 시안과 독립 검증에 같은 가이드 판을 전달한다. 검증 에이전트는 모든 상태를 열어 축별 정렬, 텍스트, 간격, 터치 영역과 흐름을 비교하고, 유사 서비스의 관찰 근거와 상태별 수정 지시를 남긴다. 설계자가 수정하면 새 판을 검증한다. 사용자 승인은 검증 통과 후에 받는다.
+
+### 화면 시안 승인과 이슈별 보관
+
+화면이 바뀌는 구현·버그 작업은 UI/UX 설계 에이전트가 실제 소스의 화면과 변경 시안을 나란히 담은 로컬 HTML을 만든다. 실행 캡처가 어려운 웹 화면은 기존 HTML·CSS 또는 실제 컴포넌트의 정적 렌더링을 사용한다. 신규 화면은 디자인 가이드와 주변 화면에 맞춘다. 변경 위치는 빨간 테두리로 표시하며, 행동·오류·취소·다음 화면을 상태별로 따라갈 수 있다. 시안만 검토할 때도 같은 절차를 쓴다.
+
+```sh
+python3 "$BLUE_RUNNER" workflow start ui-review --project app --issue-url https://github.com/OWNER/REPO/issues/123 --task '사진 등록 흐름 검토'
+python3 "$BLUE_RUNNER" workflow ui-reviews --issue 'OWNER/REPO#123'
+```
+
+각 판은 워크스페이스의 `.blue-harness/runtime/ui-reviews/` 아래 `comparison.html`로 보존한다. **대시보드 → 화면 시안**에서 담당 이슈 번호를 검색하면 이전 판과 승인 상태까지 볼 수 있다. 새 판에 대한 사용자 승인 후, 현재 작업에 해당하는 기존 팀 시안 파일이 있으면 대상 경로를 제시하고 반영 여부를 따로 묻는다. 승인한 HTML을 확인한 뒤 **반영**을 선택하면 기존 파일을 해당 형식으로 갱신한다. **건너뛰기**를 선택하거나 대상이 없으면 로컬 비교서만 보관한다.
+
 ### 구성요소
 
 대시보드의 **시스템 → 하네스 구성요소** 메뉴에서 설치된 플러그인의 에이전트, 스킬, 워크플로우, 훅, 스크립트를 이름과 설명으로 검색할 수 있다. 워크플로우의 **단계 보기**를 펼치면 포함된 하위 흐름까지 실행 순서대로 담당 에이전트와 스킬을 확인할 수 있다.
 
-업무 역할은 router, specification, architect, planner, preflight, bug-analysis, developer, reviewer, qa이며, 정책 원본 편집 전용 policy와 기존 단일 역할 implementer도 제공한다. 역할별 CLI는 `.blue-harness.json`의 agents에 지정한다. 워크플로우 정의는 [workflows](plugins/blue-harness/workflows), 역할 원본은 [agents](plugins/blue-harness/agents), 단계별 절차와 호출 진입점은 [skills](plugins/blue-harness/skills)에 있다. 배포에는 Python 표준 라이브러리가 바로 읽을 수 있는 JSON 워크플로우를 사용한다.
+업무 역할은 router, specification, architect, planner, preflight, bug-analysis, ui-ux, developer, reviewer, qa이며, 정책 원본 편집 전용 policy와 기존 단일 역할 implementer도 제공한다. 역할별 CLI는 `.blue-harness.json`의 agents에 지정한다. 워크플로우 정의는 [workflows](plugins/blue-harness/workflows), 역할 원본은 [agents](plugins/blue-harness/agents), 단계별 절차와 호출 진입점은 [skills](plugins/blue-harness/skills)에 있다. 배포에는 Python 표준 라이브러리가 바로 읽을 수 있는 JSON 워크플로우를 사용한다.
 
 ## 프로젝트별 실행기
 
@@ -354,4 +378,4 @@ python3 "$BLUE_RUNNER" run reviewer --runtime codex --task 'HEAD와 작업 트�
 
 ## 검증
 
-`python3 -m unittest discover -s tests`는 임시 Git 프로젝트에서 실행기 선택, 실제 자식 프로세스로의 인자·입력 전달, 실패 전파, 에이전트 등록 시 충돌 보존을 검사한다. 워크플로우 9개의 분기·재개·검토 및 QA, 단계 관찰, Orca 워커 지침 생성도 검증한다. 테스트에서는 모델과 macOS 알림 발송기를 로컬 대역으로 대체한다. 매니페스트는 `claude plugin validate --strict .` 및 `claude plugin validate --strict plugins/blue-harness`로 검사한다.
+`python3 -m unittest discover -s tests`는 임시 Git 프로젝트에서 실행기 선택, 실제 자식 프로세스로의 인자·입력 전달, 실패 전파, 에이전트 등록 시 충돌 보존을 검사한다. 워크플로우의 분기·재개·검토 및 QA, 단계 관찰, Orca 워커 지침 생성도 검증한다. 테스트에서는 모델과 macOS 알림 발송기를 로컬 대역으로 대체한다. 매니페스트는 `claude plugin validate --strict .` 및 `claude plugin validate --strict plugins/blue-harness`로 검사한다.

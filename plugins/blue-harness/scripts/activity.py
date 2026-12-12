@@ -18,11 +18,13 @@ import workers
 COORDINATOR = "@coordinator "
 
 AGENTS = {
+    "ui-ux": "UI/UX 설계", "ui-ux-reviewer": "UI/UX 검증",
     "router": "업무 분류", "specification": "기획·명세", "policy": "정책 원본 편집",
     "architect": "기술 설계", "planner": "작업 계획", "preflight": "구현 전 점검",
     "bug-analysis": "버그 분석", "developer": "개발", "implementer": "단일 작업 구현", "reviewer": "리뷰", "qa": "품질 검증",
 }
 SKILLS = {
+    "ui-ux-review": "화면·상태 비교", "ui-ux-validation": "화면·동작 독립 검증",
     "root-cause-analysis": "원인 분석", "impact-analysis": "영향 분석", "decision-request": "사용자 결정 요청", "policy-change": "정책 편집",
     "documentation-update": "관련 문서 갱신", "plan-generation": "작업 계획 작성",
     "issue-management": "이슈 작성·등록", "implement-step": "작업 단위 구현", "code-review": "변경분 리뷰",
@@ -31,11 +33,13 @@ SKILLS = {
     "policy": "정책 변경 요청", "orca-workflow": "Orca 작업 배정",
 }
 WORKFLOWS = {
+    "ui-review": "화면 시안 검토",
     "auto": "업무 자동 분류", "issue-create": "GitHub 이슈 등록", "feature-request": "신규 기능 기획",
     "policy-change": "정책 변경", "technical-change": "기술 설계 변경", "implementation": "구현",
     "investigation": "원인 조사", "bug-fix": "버그 수정", "decision-resolution": "사용자 결정 반영", "recovery": "중단 작업 복구",
 }
 STEPS = {
+    "ui-design-review": "시안 독립 검증", "ui-preview": "실제 화면·시안 비교", "ui-approval": "화면 시안 승인", "ui-sync-choice": "팀 시안 반영 선택", "ui-sync": "팀 시안 원본 갱신",
     "implementation-design": "API·로직 설계", "implementation-plan": "구현 계획 작성",
     "policy-handoff": "정책 반영 후 구현 복귀", "impact": "영향 분석", "route": "요청 분류", "policy": "정책 원본 편집", "design": "기술 설계",
     "acceptance": "인수 조건 갱신", "plan": "작업 계획", "review": "변경분 리뷰",
@@ -392,8 +396,12 @@ def approval_prompt(run):
     """Describe an approval actually requested by the producing coordinator."""
     if not run or run.get("state") != "waiting" or not run.get("approval"):
         return ""
+    if (run.get("current") or {}).get("step") == "ui-approval":
+        return run["reason"] + "\n승인은 /approve 또는 승인, 수정 요청은 의견을 입력하세요."
     history = run.get("history") or []
     last = history[-1] if history else {}
+    if last.get("status") == "rework" and last.get("step") == "ui-design-review":
+        return "시안이 검증을 세 차례 재시도한 뒤에도 수정이 필요합니다. A. 수정 방향을 입력해 새 시안으로 재검증  B. 실행 취소"
     if last.get("status") == "rework":
         return "재작업 확인이 필요합니다. A. 수정 근거를 입력하고 같은 단계를 재검토  B. 실행 취소"
     source = last.get("question") or last.get("reason") or run.get("reason") or "진행할 결정을 알려주세요."
@@ -418,6 +426,20 @@ def write_journal(run_id, run, events, stream, compact):
         parent = run.get("policy_return") or run
         write(f"\n워크플로우 `{WORKFLOWS.get(run['workflow'], run['workflow'])}` · 상태 `{run['state']}`")
         write("\n## 요청\n\n" + parent["task"])
+        if run.get("ui_preview"):
+            review = run["ui_preview"]
+            write("\n## 화면 시안")
+            write(f"\n[{review['version']} · {review['status']}]({Path(review['path']).as_uri()})")
+            for check in run.get("history", []):
+                report = check.get("validation")
+                if report:
+                    write(f"\n### 시안 검증 · {report['revision'][:12]} · {check['status']}")
+                    for state, result in report["checks"].items():
+                        write(f"- {state} · {result}")
+                    for ref in report["comparisons"]:
+                        write(f"- {ref['service']} · {ref['observation']} · {ref['source']}")
+                    for issue in report["findings"]:
+                        write(f"- {issue['state']} · {issue['problem']} → {issue['fix']}")
         if run.get("implementation_plan"):
             write("\n## 로컬 구현 계획")
             for n, step in enumerate(run["implementation_plan"], 1):

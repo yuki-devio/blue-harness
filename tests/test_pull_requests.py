@@ -53,7 +53,7 @@ if "독립 PR 리뷰 워커로서" in prompt:
     print(json.dumps(dict(status="rework", summary="경계값 수정 필요", comments=[
         dict(path="a.txt", line=1, side="RIGHT", body="경계값 확인")])))
 else:
-    print(json.dumps(dict(status="ok",summary="로컬 단계 완료",flags=dict(implementation_design=False,implementation_plan=False),evidence=["검사 통과"])))
+    print(json.dumps(dict(status="ok",summary="로컬 단계 완료",flags=dict(implementation_design=False,implementation_plan=False,ui_review=False),evidence=["검사 통과"])))
 '''
 
 

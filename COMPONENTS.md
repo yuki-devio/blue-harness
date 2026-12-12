@@ -10,6 +10,8 @@
 
 | 에이전트 | 하는 일 | 직접 요청하는 예 | 워크플로우에서 실행되는 때 |
 | --- | --- | --- | --- |
+| [ui-ux-reviewer · UI/UX 검증 에이전트](plugins/blue-harness/agents/ui-ux-reviewer.md) | 프로젝트 스타일 가이드와 실제 서비스 사례에 비추어 모든 상태를 검사하고 수정 지점을 설계자에게 전달한다. | “시안의 버튼 위치와 오류 동작을 검증해줘.” | 새 시안이 생성될 때마다 사용자 승인 전 |
+| [ui-ux · UI/UX 설계 에이전트](plugins/blue-harness/agents/ui-ux.md) | 실제 소스와 상태별 시안을 HTML에서 비교하고 승인·수정 의견을 받는다. | “사진 등록 화면의 변경 시안을 보여줘.” | ui-review 또는 구현·버그 수정 중 화면이 바뀔 때 |
 | [router · 업무 분류 에이전트](plugins/blue-harness/agents/router.md) | 시작할 흐름을 고른다. | “이 요청이 버그 수정인지 정책 변경인지 분류해 줘.” | 흐름을 자동 선택하는 `workflow start auto`의 첫 단계 |
 | [specification · 기획·명세 에이전트](plugins/blue-harness/agents/specification.md) | 사용자 동작·예외·인수 조건을 정의한다. | “환불 기한을 바꾸면 어떤 요구사항과 인수 조건이 달라져?” | 신규 기능의 영향 분석·요구사항 작성, 정책 변경의 영향 분석·인수 조건 갱신, 사용자 결정 전 선택지 정리 |
 | [policy · 정책 원본 편집 에이전트](plugins/blue-harness/agents/policy.md) | 승인된 규칙을 소유 프로젝트의 원본에 반영한다. | “확정한 환불 기한을 REFUND-01 원본에 반영해 줘.” | 정책 변경 흐름에서 영향 분석을 마치고 원본을 편집할 때 |
@@ -57,6 +59,8 @@
 
 | 호출·설정 스킬 | 사용하는 때 |
 | --- | --- |
+| [ui-ux-validation · 화면·동작 독립 검증](plugins/blue-harness/skills/ui-ux-validation/SKILL.md) | 각 상태의 관찰과 외부 사례 출처, 문제·수정 지시를 해당 판에 연결한다. |
+| [ui-ux-review · 화면·상태 비교](plugins/blue-harness/skills/ui-ux-review/SKILL.md) | 소스·캡처 비교, UX 전이와 빨간 변경 영역, 승인 판 이슈 보관 및 선택적 팀 시안 반영을 수행한다. |
 | [orchestrate · 세션 조정](plugins/blue-harness/skills/orchestrate/SKILL.md) | 모든 세션 요청에서 답변·새 작업·기존 실행의 재개 여부를 판단하고 필요할 때 라우터 또는 Orca 코디네이터에 연결한다. |
 | [init · 워크스페이스 초기화](plugins/blue-harness/skills/init/SKILL.md) | 처음 접한 워크스페이스에서 프로젝트별 역할·문서 관례·정책 원본을 조사하거나 갱신한다. |
 | [setup · 실행기 설정](plugins/blue-harness/skills/setup/SKILL.md) | 프로젝트 업무 지침·양식과 역할별 Claude Code·Codex 선택을 설정하고 요청 시 Codex 네이티브 역할을 등록한다. |

@@ -281,6 +281,13 @@ def main():
         task = sys.stdin.read()
     if not task or not task.strip():
         raise ValueError("--task 또는 표준 입력으로 작업 내용을 전달하세요.")
+    if args.role == "ui-ux":
+        if args.skill and args.skill != "ui-ux-review":
+            raise ValueError("화면 시안에는 ui-ux-review 스킬을 사용하세요.")
+        request = argparse.Namespace(operation="start", name="ui-review", task=task, host=args.host,
+                                     ui_runtime=runtime, project=None, topic=None, worktree=False, qa_resource=None,
+                                     issue_url=None, issue_project=None, publish_issue=False)
+        return workflow.command(request, catalog_root or root, root, run_cli, settings)
     context = ""
     if args.role == "policy":
         if not args.topic:

@@ -1,0 +1,53 @@
+---
+name: ui-ux-review
+description: 실제 실행 화면 또는 프로젝트 자체 HTML·CSS 렌더링과 변경 시안을 상태별로 대조하고 사용자 피드백과 판별 승인을 받는다.
+---
+
+단독 시안은 `workflow start ui-review --project <프로젝트> --task "<요청>"`으로 시작한다. 구현이나 버그 수정은 같은 실행의 ui-preview 및 ui-approval을 사용한다.
+
+1. 요청 범위의 실제 화면 소스를 읽는다. 라우트, 상태 소유자, 폼 검증, 비동기 응답, 권한, 화면 이동과 기존 디자인 토큰·폰트·컴포넌트를 기록한다. 실제 뷰포트, 배율, 테마, 언어, 로그인·데이터 조건을 고정한다. 개인 정보가 있는 실데이터 대신 같은 레이아웃을 재현하는 테스트 계정을 사용한다.
+2. 기존 화면은 다음 순서로 확보한다. (a) 실제 체크아웃을 구동하고 브라우저·시뮬레이터·실기기의 해당 상태로 이동해 캡처한다. (b) 캡처가 어려우면 원본 HTML과 CSS·이미지·폰트를 아래 도구로 묶는다. React/Vue 등은 해당 라우트의 실제 컴포넌트·레이아웃·스타일·상태로 프로젝트 렌더러가 만든 정적 HTML을 사용한다. 웹 구현이 없는 네이티브 화면은 실제 위젯 테스트·프리뷰 렌더러로 출력할 수 있다. 기존 화면을 새 HTML, 디자인 도구 또는 생성 이미지로 다시 그리지 않는다. 필수 자산·상태를 확인할 수 없으면 미확인 내용과 재현에 필요한 조건을 보고한다.
+3. `working_directory`는 이 판 전용 임시 작업공간이다. `source_directory`를 읽고 현재 파일·로컬 변경을 보존한 시안용 복사본을 이곳에 준비한다. 원본과 같은 구성에서 변경 대상만 편집한다. 자원 폴더나 작업공간을 재귀 복사하지 않는다. 신규 화면은 좌측에 기존 화면 없음을 표시하고, 참조한 인접 화면과 디자인 가이드를 근거로 남긴다. 기존 화면에서 처음 생기는 상태는 가장 가까운 실제 기존 상태와 비교하고 차이를 설명한다.
+4. 화면마다 관련 상태를 빠짐없이 열거한다. 입력 전·포커스·유효성 오류의 위치와 문구·수정 후·제출 중·성공·실패를 실제 동작에 맞게 분리한다. 사진 추가라면 버튼 → 선택 시트/카메라 진입 → 권한 요청·거부 → 앨범 선택·취소 → 미리보기 → 업로드 진행·오류·재시도·완료를 점검한다. 해당 제품에서 가능한 분기만 넣는다. 정책이 미정인 분기는 시안에 제안으로 표시하고 승인 시 선택이 확정되게 한다. 각 상태는 **화면 제목, 진입 동작, 현재와 바뀔 동작, 변경 영역, 다음 화면과 동작**을 가진다.
+5. 아래 형식으로 작업 폴더에 파일을 만든다. 기본 비교서는 로컬 HTML이며 각 상태가 좌우 한 쌍이다. 왼쪽과 오른쪽의 테두리는 비교서 오버레이로만 그린다. 기존 화면의 변경 위치가 다른 경우 before_regions를 별도로 지정한다. 수정 지시를 받으면 이전 판과 피드백을 대조해 모든 영향을 받는 상태와 전이를 새 판으로 갱신한다.
+
+### 기준 화면 확보
+
+`capture_helper`는 설치된 scripts/ui_capture.py다. 터미널에서 명령을 실행할 때 실제 경로로 치환한다. 결과 파일은 새 판의 working_directory 안에 만든다.
+
+```sh
+# 정적 원본과 로컬 CSS·자산을 그대로 묶기
+python3 "$CAPTURE" --source "$SOURCE" --html pages/editor.html --output "$DRAFT/before.html"
+# 프로젝트 네이티브 화면에서 상태 재현 후 PNG로 캡처하는 예
+python3 "$CAPTURE" --source "$SOURCE" --file lib/editor.dart --output "$DRAFT/before.png" -- adb exec-out screencap -p
+```
+
+웹에서는 마지막 명령 자리에 실제 브라우저의 해당 상태 스크린샷을 PNG로 표준 출력하는 프로젝트 테스트 명령을 넣는다. SSR은 실제 렌더러 명령, 근거 파일별 --file, 출력 before.html을 사용한다. 번들에 필요한 스타일·폰트·이미지는 로컬에서 해석 가능해야 한다. 캡처 명령에 다른 이미지를 복사하거나 캡처 영수증을 직접 작성하지 않는다. 오른쪽 HTML도 시안용 복사본에서 동일 절차로 묶거나 오프라인 상태 렌더링으로 내보낸다. 오른쪽 PNG는 실제 시안 렌더링 또는 팀이 선택한 디자인 도구 출력으로 준비한다.
+
+### screens.json과 승인
+
+```json
+{
+  "capture_evidence": "대상 체크아웃·라우트·재현 명령·기기·데이터 조건 및 참조 디자인 가이드",
+  "design_targets": [],
+  "source_files": ["pages/editor.html", "styles/editor.css"],
+  "states": [
+    {"id":"edit","kind":"existing","title":"편집 · 입력 전","trigger":"편집 열기","description":"필수 입력란을 추가한다.","viewport":[390,844],"before":"before.html","after":"edit.html","regions":[[5,20,90,12]],"transitions":[{"action":"비운 채 저장","to":"error"}]},
+    {"id":"error","kind":"existing","title":"편집 · 입력 오류","trigger":"필수값 없이 저장","description":"입력란 밑에 오류를 표시한다. 왼쪽은 같은 동작 전 기존 폼이다.","viewport":[390,844],"before":"before.html","after":"error.html","regions":[[5,30,90,6]],"transitions":[{"action":"값 수정","to":"edit"}]}
+  ]
+}
+```
+
+실제 파일·문구·좌표·상태를 사용한다. regions는 왼쪽 위 기준 x, y, 너비, 높이의 백분율이다. 신규 화면만 kind=new로 두고 before를 생략한다. 모든 상태 ID는 고유하며 transitions는 해당 사용자 행동의 결과 ID를 가리킨다. 내용과 경계를 브라우저에서 직접 확인한다. 로컬 엔진이 ok 결과 직후 비교서를 생성한다. Orca 등 외부 조정자는 `python3 <설치경로>/scripts/ui_review.py --source <실제 소스> --directory <판 전용 폴더>`로 같은 검증과 HTML 생성을 수행한다.
+
+호스트는 comparison.html을 클릭 가능한 로컬 파일로 보여주고 승인/수정 의견을 묻는다. 단독 터미널은 기본 브라우저에서 연다. 로컬 승인에는 `workflow resume ID --request-id KEY --approve --answer "승인"`, 수정 요청에는 `workflow resume ID --request-id KEY --revise --answer "구체적인 지시"`를 쓴다. 사용자 응답 전에는 다음 단계로 진행하지 않는다.
+
+### 이슈 이력과 팀 시안
+
+작업 이슈를 받은 조정자는 원본 GitHub URL을 --issue-url로 전달한다. 실행마다 여러 판을 보관하며 대시보드의 **화면 시안** 또는 `workflow ui-reviews --issue OWNER/REPO#123`에서 다시 연다. 이슈가 없는 요청은 독립 실행으로 보관한다.
+
+ui-preview는 screens.json의 최상위 design_targets 배열에 워크스페이스 기준 경로를 기록한다. 전달된 design_candidates에서 실제 대상 화면을 대조하고, workspace_ownership의 프로젝트 역할·문서 예시와 실제 기획·정책·디자인 프로젝트를 탐색하고, 해당 화면을 관리하는 파일을 직접 확인한다. 이름이 spec인지에 의존하지 않는다. 관계없는 파일은 제외하고 관련 팀 시안이 없으면 빈 배열을 넣는다. 승인된 HTML은 하네스의 로컬 기록이며 별도 팀 원본 반영 여부를 묻는다. 경로를 보여주고 실제 답변을 받으면 현재 질문의 --request-id, --approve, --answer 반영 또는 --answer 건너뛰기로 기록한다.
+
+ui-sync에서는 새 비교서를 만들지 않는다. approved_ui.path에서 승인 내용을 읽고 working_directory 아래에 복사된 지정 파일에만 화면과 UX 변경을 반영한다. 다화면 원본의 기존 나머지 부분, 링크와 포맷을 유지한다. pen·디자인 바이너리는 실제 형식용 도구에서 다시 열어 검증한다. 지원 도구가 없으면 차단 원인을 반환한다. 코드나 다른 문서의 변경, Git 게시, 새 시안 파일 생성은 이 단계의 대상 밖이다.
+
+설계 전에 style_guide의 프로젝트 기준과 개발자 규칙을 읽고 적용 토큰·예외를 정한다. 독립 검증자가 돌려준 prior의 validation.findings는 상태별로 수정하고 재현 조건과 수정 위치를 요약한다. 모든 새 판은 ui-design-review를 다시 거친다.
