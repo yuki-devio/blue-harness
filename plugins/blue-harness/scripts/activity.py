@@ -47,7 +47,7 @@ STEPS = {
     "implement-backend": "백엔드 구현", "implement-frontend": "웹 프론트엔드 구현", "implement-app": "앱 구현",
     "triage": "담당 작업 범위 분류", "audit": "지침·컨텍스트 점검",
     "ui-design-review": "시안 독립 검증", "ui-preview": "실제 화면·시안 비교", "ui-approval": "화면 시안 승인", "ui-sync-choice": "팀 시안 반영 선택", "ui-sync": "팀 시안 원본 갱신",
-    "implementation-design": "API·로직 설계", "implementation-plan": "구현 계획 작성",
+    "ui-flow": "사용자 흐름 설계", "implementation-design": "API·로직 설계", "implementation-plan": "구현 계획 작성",
     "policy-handoff": "정책 반영 후 구현 복귀", "impact": "영향 분석", "route": "요청 분류", "policy": "정책 원본 편집", "design": "기술 설계",
     "acceptance": "인수 조건 갱신", "plan": "작업 계획", "review": "변경분 리뷰",
     "issue-draft": "이슈 초안 작성", "issue-publish": "GitHub 이슈 게시", "reproduce": "버그 재현", "regression-baseline": "변경 전 기준 검사",

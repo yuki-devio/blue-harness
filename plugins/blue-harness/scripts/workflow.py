@@ -33,6 +33,11 @@ import parallel_work
 import work_scope
 import style_guide
 import ui_review
+import ui_policy
+import ui_source
+import design_changes
+import design_audit
+import team_design
 
 RUN_GUARD = ContextVar("run_guard", default=None)
 
@@ -69,6 +74,34 @@ def arguments(commands):
     evidence.add_argument("--entry", type=int, required=True, help="인계에 표시된 1부터 시작하는 번호")
     evidence.add_argument("--field", help="예: report, handoff, validation")
     archive = actions.add_parser("ui-reviews", help="이슈별 화면 시안과 승인 이력 조회")
+    import visual_external
+    visual_external.arguments(actions)
+    source_check = actions.add_parser("ui-source", help="현재 제품 소스와 팀 브랜치의 UI 변경 비교")
+    source_check.add_argument("--project")
+    source_check.add_argument("--source", type=Path, help="같은 제품의 Git 작업 트리")
+    source_check.add_argument("--screen", action="append", default=[])
+    actions.add_parser("design-inbox", help="팀 시안 반영·보류·검토 제안 목록")
+    audit_ui = actions.add_parser("design-audit", help="Git UI 변경과 팀 시안 검토 기록 대조")
+    audit_ui.add_argument("--project")
+    audit_ui.add_argument("--base", help="PR 기준 커밋")
+    audit_ui.add_argument("--check", action="store_true", help="미확인 항목이 있으면 실패 코드 반환")
+    ack = actions.add_parser("design-ack", help="코드 변경에 대한 시안 영향 검토 영수증 기록")
+    ack.add_argument("--project")
+    ack.add_argument("screen")
+    ack.add_argument("commit")
+    ack.add_argument("--note", required=True)
+    ack.add_argument("--evidence", help="점검 화면에서 확인한 원본 근거 해시")
+    ack.add_argument("--decision", choices=("confirmed","deferred"), default="confirmed")
+    for action, description in (("design-stage","승인판에서 팀 시안 작업 사본 준비"),
+                                ("design-propose","팀 시안 작업 사본의 실제 변경 제안 등록"),
+                                ("design-review","팀 시안 후보의 전후 비교를 열고 검토")):
+        command = actions.add_parser(action, help=description)
+        command.add_argument("id")
+        command.add_argument("--revision", required=True)
+        if action == "design-stage":
+            command.add_argument("--target", required=True, action="append")
+    change = actions.add_parser("design-changes", help="실행에 고정한 팀 시안과 최신 버전의 변경 비교")
+    change.add_argument("id")
     actions.add_parser("design-master", help="개인용 전체 시안과 화면별 변경자·버전 이력 조회")
     design_link = actions.add_parser("design-link", help="팀 시안 원본을 로컬 Pen 보드에 연결")
     design_link.add_argument("path", type=Path)
@@ -81,6 +114,8 @@ def arguments(commands):
     remove = actions.add_parser("design-unlink", help="원본 연결·자동 갱신 해제 및 로컬 이력 보존")
     remove.add_argument("source_id")
     external = actions.add_parser("ui-import", help="외부 Orca 실행에서 검토한 HTML을 로컬 이슈별 이력에 저장")
+    external.add_argument("--surface-mode", choices=("affected", "all"))
+    external.add_argument("--review-level", choices=("interaction","feature","discovery"), default="feature")
     external.add_argument("--run-id", required=True)
     external.add_argument("--project", help="연결된 작업 트리 사용 시 원 프로젝트의 상대 경로")
     external.add_argument("--source", required=True, type=Path)
@@ -164,6 +199,11 @@ def arguments(commands):
     start.add_argument("--separate-run", action="store_true", help="사용자가 별도 범위를 지정한 신규 작업")
     coordinator.add_argument("--separate-run", action="store_true", help="사용자가 별도 범위를 지정한 신규 Orca Run")
     start.add_argument("--host", choices=["claude", "codex"])
+    start.add_argument("--team-screen", action="append", help="이 실행의 기준으로 고정할 team/... 화면 ID")
+    start.add_argument("--ui-level", choices=("interaction","feature","discovery"), help="이 작업에 요청하는 최소 UI 검토 수준")
+    start.add_argument("--surface-mode", choices=("affected", "all"))
+    start.add_argument("--design-run", help="별도 UX 작업에서 승인된 실행 ID")
+    start.add_argument("--design-revision", help="구현 기준으로 선택한 승인 SHA-256")
     start.add_argument("--role", action="append", choices=[*work_scope.ROLES, "all"], help="이번 실행의 담당 역할. 여러 번 지정 가능, all은 전체 담당")
     start.add_argument("--regression", action="store_true", help="구현 전 기준 실행과 QA 재검사를 같은 조건으로 대조")
     start.add_argument("--task", required=True)
@@ -188,6 +228,7 @@ def arguments(commands):
     resume = actions.add_parser("resume")
     resume.add_argument("id")
     resume.add_argument("--role", action="append", choices=[*work_scope.ROLES, "all"], help="담당 범위 질문에 대한 이번 실행의 선택")
+    resume.add_argument("--adopt-screen", action="append", metavar="ID@VERSION", help="수정 시안 재검토에 명시적으로 채택할 팀 화면 판")
     resume.add_argument("--answer", required=True, help="결정 내용 또는 실패·중단 뒤 확인한 재시도 근거")
     resume.add_argument("--request-id", help="답변 대상 질문 ID 검증")
     resume.add_argument("--revise", action="store_true", help="화면 시안 수정 요청 후 새 판으로 재검토")
@@ -216,6 +257,8 @@ def database(root):
         raise ValueError(f"실행 기록 파일이 심볼릭 링크입니다: {dbpath}")
     db = sqlite3.connect(str(dbpath), timeout=10)
     db.executescript("""
+        CREATE TABLE IF NOT EXISTS team_design_events (seq INTEGER PRIMARY KEY,run TEXT,revision TEXT,status TEXT,data TEXT);
+        CREATE INDEX IF NOT EXISTS team_design_run ON team_design_events(run,revision,seq);
         CREATE TABLE IF NOT EXISTS ui_reviews (run TEXT, version TEXT, revision TEXT, path TEXT, status TEXT,
             PRIMARY KEY(run,version));
         CREATE TABLE IF NOT EXISTS ui_validations (run TEXT, version TEXT, report TEXT NOT NULL, PRIMARY KEY(run,version));
@@ -342,7 +385,7 @@ def record(db, root, run, message, worker_result=False):
                    (run["id"], json.dumps(reports.pack(db, run), ensure_ascii=False)))
         db.execute("INSERT INTO events(run,message) VALUES(?,?)", (run["id"], line))
     if new_approval:
-        projection = design_master.sync_approvals(root, db)
+        projection = design_master.queue_projection(root)
         print(f"로컬 전체 시안 · {projection}", file=sys.stderr)
     activity.refresh_document(db, root, run["id"])
     print(activity.readable(line), file=sys.stderr, flush=True)
@@ -410,6 +453,9 @@ def summary(run, root):
         result["journal_path"] = str(path)
     if run.get("retrospective"):
         result["retrospective_path"] = str(reports.file_path(workspace.state_dir(root) / "runtime/reports", run["retrospective"]))
+    for key in ("ui_change", "ui_source", "team_pins", "visual_report", "design_basis"):
+        if run.get(key):
+            result[key] = run[key]
     if run.get("implementation_roles"):
         result["implementation_roles"] = run["implementation_roles"]
     if run.get("health_notice"):
@@ -596,6 +642,32 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
             and any(row.get("handoff", {}).get("constraints") for row in context["prior"])):
         context["task"] = run["task"][:600] + "…"
         context["task_lookup"] = {"entry": 0, "field": "task"}
+    if run.get("ui_policy"):
+        context["ui_review_policy"] = run["ui_policy"]
+        if step.get("role_scope"):
+            context["ui_classification"] = ui_policy.GUIDANCE
+            mappings = ui_policy.settings(root,owner)["mappings"]
+            if mappings:
+                context["mapped_screens"] = [{k:m[k] for k in ("screen_id","code","design")} for m in mappings]
+        if run.get("ui_change"):
+            context["ui_change"] = run["ui_change"]
+        if run.get("ui_source"):
+            context["ui_source"] = run["ui_source"]
+        if run.get("ui_flow"):
+            context["ui_flow"] = run["ui_flow"]
+        if run.get("team_pins"):
+            context["team_design_versions"] = run["team_pins"]
+            context["team_design_index"] = str(workspace.state_dir(root)/"runtime/design-master/index.json")
+            context["team_design_lookup"] = "screens[ID].history에서 지정한 version의 상태와 자산을 사용한다."
+        if run.get("design_basis"):
+            context["design_basis"] = run["design_basis"]
+            context["design_basis_check"] = "승인판이 현재 소스·요청 범위와 맞는지 확인한다. 달라졌으면 decision으로 새 시안 검토를 요청한다."
+    if run.get("ui_change", {}).get("level") == "visual" and role in {*work_scope.ROLES,"developer","qa","reviewer"}:
+        import visual_evidence
+        context["capture_helper"] = str(PLUGIN / "scripts/ui_capture.py")
+        context["visual_evidence"] = dict(directory=str(visual_evidence.evidence_dir(root,run["id"])),
+                                           instructions=visual_evidence.PROMPT)
+        context["visual_evidence_directory"] = context["visual_evidence"]["directory"]
     if role in {"ui-ux", "ui-ux-reviewer"} or run.get("approved_ui"):
         guide = style_guide.context(root, owner)
         context["style_guide"] = guide if role in {"ui-ux", "ui-ux-reviewer"} else {
@@ -661,6 +733,8 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
               'blocked, decision, rework 결과에는 원인과 남은 조치를 한 문장으로 적은 reason을 포함한다. '
               'decision 또는 선택지 정리 단계에서는 question에 사용자에게 할 질문을, 실제 선택지가 있으면 options 문자열 배열에 넣는다. '
               'already_implemented는 구현 전 점검에서만 쓴다.')
+    if step["id"] == "ui-flow":
+        output += " 이 단계는 화면을 렌더링하지 않는다. 사용자 과업과 진입→행동→결과를 handoff.constraints, 확인할 과업을 handoff.checks에 기록한다. 제품 선택이 남으면 decision과 대안을 반환한다."
     if step["id"] == "ui-sync":
         output += " 파일이 이미 승인 시안과 완전히 일치하면 unchanged_evidence에 실제 파일을 대조한 근거를 기록한다."
     if step["id"] == "implementation-plan":
@@ -722,6 +796,8 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
     record(db, root, run, workers.message(worker, "오케스트레이터 배정", step["task"],
                                          location=location, explain=True, **trace))
     observer = dict(root=str(root), run=run["id"], source=run["workflow"], worker=worker)
+    if context.get("visual_evidence"):
+        observer["visual_evidence"] = True
     if comparing:
         observer["compare_outputs"] = True
     stamp = pull_requests.snapshot(folder) if role in {"reviewer", "qa"} else None
@@ -754,18 +830,60 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
         else:
             run.pop("scope_question", None)
             run["implementation_roles"] = roles
+            if (roles != ["backend"] and run.get("ui_policy") and isinstance(result.get("flags"), dict)
+                    and (result.get("ui_change") or run["ui_policy"].get("minimum"))):
+                result["flags"]["ui_review"] = True
             if roles == ["backend"] and isinstance(result.get("flags"), dict):
                 result["flags"]["ui_review"] = False
             if roles and "backend" not in roles and isinstance(result.get("flags"), dict):
                 if result["flags"].get("implementation_design"):
                     result["flags"]["implementation_plan"] = True
                 result["flags"]["implementation_design"] = False
+            if run.get("ui_policy") and result.get("flags", {}).get("ui_review"):
+                item = ui_policy.classify(result.get("ui_change"), run["ui_policy"])
+                floor = run["ui_policy"].get("minimum", "visual")
+                if ui_policy.LEVELS.index(floor) > ui_policy.LEVELS.index(item["level"]):
+                    item["level"] = floor
+                try:
+                    source = ui_source.inspect(root, owner, folder, db, item["screens"], item.get("files", []))
+                except ValueError as exc:
+                    return dict(status="blocked", summary=str(exc))
+                run["ui_source"] = source
+                if source["pending_design"]:
+                    result["regression_check"] = True
+                if item["level"] == "visual":
+                    import visual_evidence
+                    item["files"] = result["ui_change"].get("files", [])
+                    run["visual_baseline"] = visual_evidence.baseline(folder, item["files"])
+                run["ui_change"] = item
+    if step["id"] == "ui-flow" and result["status"] == "ok":
+        flow = handoff.selection(result.get("handoff"))
+        if not flow.get("constraints") or not flow.get("checks"):
+            raise ValueError("신규 화면의 진입·주 행동·종료 경로와 확인할 과업을 인계하세요.")
+        run["ui_flow"] = dict(summary=result["summary"], **flow)
+    if role == "qa" and run.get("ui_change", {}).get("level") == "visual" and result["status"] == "ok":
+        import visual_evidence
+        try:
+            run["visual_report"] = visual_evidence.publish(root, run, folder, visual_evidence.evidence_dir(root, run["id"]))
+            visual_evidence.archive(root, db, run, run["visual_report"])
+            result["evidence"] = [*result.get("evidence", []), run["visual_report"]["path"]]
+        except (OSError, ValueError) as exc:
+            result.update(status="blocked", summary=str(exc), reason=str(exc))
     if step["id"] == "ui-preview" and result["status"] == "ok":
         review = ui_review.render(worker_directory, folder, run.get("work_issue", ""),
                                   require_platforms=step.get("platform_review", False),
-                                  require_all_surfaces=step.get("all_surface_review", False))
+                                  require_all_surfaces=step.get("all_surface_review", False),
+                                  surface_mode=run.get("ui_policy", {}).get("surface_mode"))
+        ui_source.check_board(run.get("ui_source", {}), workspace.read_object(worker_directory / "screens.json"))
         review.update(design_targets=ui_review.design_targets(root, worker_directory),
                       guide_revision=context["style_guide"]["revision"], version=worker_directory.name, status="검증 대기")
+        review["review_level"] = run.get("ui_change", {}).get("level", "feature")
+        mappings = ui_policy.settings(root, owner)["mappings"]
+        ids = {v.get("screen_id") for v in review["state_index"].values()}
+        for m in mappings:
+            if m["screen_id"] in ids and (root / m["design"]).is_file():
+                name = m["design"]
+                review["design_targets"][name] = ui_review.digest(ui_review.local_file(root,name).read_bytes())
         result["ui_preview"] = review
     if step["id"] == "ui-design-review" and result["status"] in ("ok", "rework"):
         result["validation"] = ui_review.validation(result, preview, guide, root, previous_validation)
@@ -906,8 +1024,32 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                 run["cursor"] += 1
                 record(db, root, run, step["id"] + " 조건에 따라 생략")
                 continue
+            change = run.get("ui_change") or {}
+            if (run.get("ui_policy") and (change or run.get("design_basis"))
+                    and step["id"] in {"ui-preview", "implement", "qa"}):
+                owner = destination(root, run)[0]
+                folder = checkout(root, run, owner)
+                try:
+                    run["ui_source"] = ui_source.inspect(root, owner, folder, db, change.get("screens", []), change.get("files", []))
+                    prior_ui = run.get("approved_ui")
+                    first_impl = not any(h["step"] == "implement" for h in run["history"])
+                    if step["id"] == "implement" and prior_ui and first_impl and prior_ui.get("source_files"):
+                        ui_review.verify_board(prior_ui)
+                        try:
+                            ui_review.verify(prior_ui, folder)
+                        except ValueError as exc:
+                            run.pop("design_basis", None)
+                            run.pop("approved_ui", None)
+                            run["flags"].update(ui_review=True, ui_has_target=False, ui_sync=False)
+                            run["cursor"] = next(i for i, entry in enumerate(run["steps"]) if entry["id"] == "ui-preview")
+                            record(db, root, run, "구현 기준 변경 · 최신 소스에서 시안 재검토 · " + str(exc))
+                            continue
+                except ValueError as exc:
+                    run.update(state="waiting", approval=False, reason=str(exc))
+                    record(db, root, run, "화면 기준 확인 대기 · " + str(exc))
+                    return
             batch = run.get("parallel")
-            if batch and "backend" in batch["tasks"] and step["id"] in {"ui-preview", "implementation-plan"}:
+            if batch and "backend" in batch["tasks"] and step["id"] in {"ui-flow", "ui-preview", "implementation-plan"}:
                 dispatch_roles(db, root, run, settings, ["backend"])
             if step["id"] == "implement" and len(run.get("implementation_roles", [])) == 1:
                 step = dict(step, agent=run["implementation_roles"][0])
@@ -916,7 +1058,7 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                 if step["id"] == "ui-approval":
                     run["reason"] += "\n" + Path(run["ui_preview"]["path"]).as_uri()
                 elif step["id"] == "ui-sync-choice":
-                    run["reason"] += "\n" + "\n".join(run["approved_ui"]["design_targets"]) + "\n반영 / 건너뛰기"
+                    run["reason"] += "\n" + "\n".join(run["approved_ui"]["design_targets"]) + "\n반영(검토용 제안 작성) / 건너뛰기(보류 기록)"
                 record(db, root, run, "질문 전달 대기 · " + run["reason"])
                 return
             if step.get("action") == "return-to-implementation":
@@ -958,9 +1100,10 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                     sync = result["sync"]
                     for name in sorted(sync["hashes"]):
                         stage_locks.enter_context(lock(root, "ui-target:" + name))
-                    ui_review.apply_targets(root, run["approved_ui"], Path(sync["directory"]), sync["hashes"])
+                    proposal = team_design.propose(db, root, run["id"], run["approved_ui"], Path(sync["directory"]), sync["hashes"])
+                    result["summary"] += " · " + proposal["status_label"] + " · " + proposal["proposal"]["path"]
                     run.pop("pending_ui_sync")
-                    result["summary"] += " · 반영 경로 " + ", ".join(sync["hashes"])
+
             status, detail = result["status"], result["summary"]
             item = dict(step=step["id"], status=status, summary=detail)
             if status == "ok" and (step.get("parallel_contract") or
@@ -1012,6 +1155,9 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                 run["history"].append(item)
                 parallel_work.discard(root, run)
                 run["flags"].update(ui_review=True, implemented=False)
+                run.pop("design_basis", None)
+                if run.get("ui_policy"):
+                    run["ui_change"] = ui_policy.classify(None, run["ui_policy"])
                 run.pop("approved_ui", None)
                 run["cursor"] = next(i for i, s in enumerate(run["steps"]) if s["id"] == "ui-preview")
                 record(db, root, run, "화면 변경 발견 · 시안 검토로 이동", worker_result=True)
@@ -1073,6 +1219,11 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                 if not isinstance(flags, dict) or not isinstance(flags.get(key), bool):
                     raise ValueError(f"영향 분석 결과 flags.{key}에 불리언 값이 필요합니다.")
                 run["flags"][key] = flags[key]
+            if step["id"] == "preflight" and run.get("ui_policy"):
+                level = run.get("ui_change", {}).get("level")
+                if run.get("design_basis") or level == "visual":
+                    run["flags"]["ui_review"] = False
+                run["flags"]["ui_flow"] = bool(run["flags"].get("ui_review") and level in ("feature","discovery"))
             if step["id"] == "preflight" and run["flags"].get("implementation_design"):
                 run["flags"]["implementation_plan"] = True
             if run["workflow"] == "auto":
@@ -1084,7 +1235,9 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
                 if route != "inquiry":
                     run["steps"] = steps(route)
                     if route == "ui-review":
-                        run["flags"]["ui_review"] = True
+                        level = run.get("ui_policy", {}).get("minimum", "interaction")
+                        run["flags"].update(ui_review=True, ui_flow=level in ("feature","discovery"))
+                        run["ui_change"] = dict(level=level, reason="단독 시안 검토")
                     if run["flags"].get("publish_issue") and not any(s["id"] == "issue-publish" for s in run["steps"]):
                         run["steps"].extend(steps("issue-create"))
                     run["router_worker"] = item["worker"]
@@ -1100,6 +1253,112 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
         record(db, root, run, "중단" if (run.get("current") or {}).get("worker") else "중단 | " + run["reason"], worker_result=True)
     finally:
         locks.close()
+
+
+def pin_approved(db, root, run, source_run, revision):
+    if not source_run or not revision or not re.fullmatch("[0-9a-f]{64}",revision):
+        raise ValueError("--design-run과 정확한 승인판 SHA-256이 필요합니다.")
+    row = db.execute("""SELECT u.path,a.project FROM ui_reviews u JOIN design_approvals a
+                     ON a.run=u.run AND a.revision=u.revision
+                     WHERE u.run=? AND u.revision=? AND u.status='승인'""",(source_run,revision)).fetchone()
+    if not row or row[1] != run["project"]:
+        raise ValueError("이 프로젝트에서 승인한 디자인 실행과 판을 확인하세요.")
+    archive = workspace.state_dir(root)/"runtime/ui-reviews"
+    path = ui_review.local_file(archive,row[0])
+    preview = dict(path=str(path), revision=revision, version=revision)
+    ui_review.verify_board(preview)
+    prior = db.execute("SELECT report FROM ui_validations v JOIN ui_reviews u USING(run,version) WHERE u.run=? AND u.revision=?", (source_run,revision)).fetchone()
+    if not prior:
+        raise ValueError("해당 승인판의 독립 검증 기록이 필요합니다.")
+    validated = json.loads(prior[0])
+    if "document" in validated:
+        validated = reports.load(reports.directory(db), validated["document"])[1]["validation"]
+    if validated.get("revision") != revision:
+        raise ValueError("검증한 판과 선택한 판이 다릅니다.")
+    for name, digest in validated.get("source_files", {}).items():
+        source = ui_review.local_file(root / run["project"], name)
+        if ui_review.digest(source.read_bytes()) != digest:
+            raise ValueError(f"승인 시안의 기준 소스가 달라졌습니다. {name} 변경을 반영한 새 판을 검토하세요.")
+    preview["source_files"] = validated.get("source_files", {})
+    preview["states"] = list(validated.get("checks", {}))
+    run["design_basis"] = dict(run=source_run,revision=revision)
+    run["approved_ui"] = preview
+
+
+def design_command(args, root, owner, db):
+    op = args.operation
+    if op == "design-inbox":
+        emit(team_design.inbox(db))
+        return 0
+    if op == "design-changes":
+        run = load(db,args.id)
+        pins = run.get("team_pins", {})
+        emit(dict(pins=pins, changes=design_changes.compare(root,pins), design_basis=run.get("design_basis")))
+        return 0
+    if op in {"design-audit","design-ack"}:
+        project = workspace.local_path(root,args.project,directory=True) if args.project else owner
+        if op == "design-ack":
+            check_local_worker()
+            emit(design_audit.acknowledge(db,root,project,args.screen,args.commit,args.note,args.decision,args.evidence))
+            return 0
+        rows = design_audit.audit(root,project,db,args.base)
+        emit(rows)
+        return int(args.check and any(r["needs_review"] for r in rows))
+    check_local_worker()
+    with lock(root,"team-proposal:"+args.id):
+        current = team_design.current_revision(db, args.id)
+        if current != args.revision:
+            raise ValueError("현재 승인판과 다른 팀 변경 제안입니다. 최신 승인판에서 새 제안을 준비하세요.")
+        project = db.execute("SELECT project FROM design_approvals WHERE run=? AND revision=?", (args.id,args.revision)).fetchone()
+        if project:
+            owner = workspace.local_path(root, project[0], directory=True)
+        elif args.id.startswith("orca:"):
+            receipt = db.execute("SELECT data FROM visual_baselines WHERE run=?", (args.id,)).fetchone()
+            owner = workspace.local_path(root, json.loads(receipt[0])["identity"]["project"], directory=True)
+        else:
+            owner = workspace.local_path(root, load(db,args.id)["project"], directory=True)
+        policy = ui_policy.settings(root, owner)
+        if op == "design-stage":
+            mapped = [m["design"] for m in policy["mappings"]]
+            emit(team_design.stage(root, db, args.id, args.revision, args.target, mapped))
+            return 0
+        entry = team_design.latest(db,args.id,args.revision)
+        if not entry or not entry.get("review"):
+            raise ValueError("이 판의 팀 시안 제안을 먼저 준비하세요.")
+        review = entry["review"]
+        if op == "design-propose":
+            if entry["status"] != "제안 작성 중":
+                raise ValueError("design-stage로 준비한 새 작업 사본이 필요합니다.")
+            folder = Path(entry["directory"])
+            hashes = {n:ui_review.digest(ui_review.local_file(folder,n).read_bytes()) for n in review["design_targets"]}
+            emit(team_design.propose(db,root,args.id,review,folder,hashes))
+            return 0
+        if not entry.get("proposal") or entry["status"] in {"로컬 원본 반영", "원본과 일치"}:
+            raise ValueError("검토 대기 중인 제안을 확인하세요.")
+        import design_proposal
+        import team_review
+        proposal = entry["proposal"]
+        design_proposal.verify(root,review,proposal)
+        response = team_review.decision(proposal, pull_request=policy["team_delivery"] == "pull-request")
+        if response["choice"] == "apply":
+            with ExitStack() as guards:
+                for name in sorted(review["design_targets"]):
+                    guards.enter_context(lock(root,"ui-target:"+name))
+                current = team_design.current_revision(db, args.id)
+                if current != args.revision:
+                    raise ValueError("검토 중 이 실행의 승인 시안이 바뀌었습니다.")
+                if ui_policy.settings(root, owner)["team_delivery"] == "pull-request":
+                    raise ValueError("팀 원본 변경은 이 프로젝트의 PR 검토를 거쳐야 합니다.")
+                design_proposal.apply(root,review,proposal)
+            status = "로컬 원본 반영"
+        elif response["choice"] == "handoff":
+            design_proposal.verify(root,review,proposal)
+            status = "팀 PR 인계 대기"
+        else:
+            status = "반영 보류"
+        team_design.save(db,args.id,args.revision,status,dict(review=review,proposal=proposal,**response))
+        emit(dict(status=status,proposal=proposal["digest"]))
+    return 0
 
 
 def command(args, root, default_project, invoke, settings):
@@ -1141,6 +1400,9 @@ def command_once(args, root, default_project, invoke, settings):
             brief["issue_scope"] = work_scope.issue_scope(owner, args.issue_url)
         if step.get("observation") or step["id"] == "qa":
             brief["comparison_procedure"] = regression.PROMPT
+        brief["ui_review_policy"] = {k:v for k,v in ui_policy.settings(root, owner).items() if k != "mappings"}
+        if step.get("role_scope"):
+            brief["ui_classification"] = ui_policy.GUIDANCE
         brief["project"] = handoff.profile(workspace.profile(root, owner), step.get("agent"))
         if "agent" in step:
             brief["runtime"] = provider(root, owner, step["agent"], args.host, bool(args.topic), settings)
@@ -1180,10 +1442,10 @@ def command_once(args, root, default_project, invoke, settings):
                     schedule = index.get("schedule")
                 emit(dict(removed=args.source_id, schedule=schedule))
                 return 0
-            projection = design_master.sync_approvals(root, db)
             if op == "design-master":
-                emit(dict(**design_master.report(root), pending=projection["pending"]))
+                emit(design_master.report(root, db))
                 return 0
+            projection = design_master.sync_approvals(root, db)
             key = None
             if op == "design-link":
                 key = design_sources.link(root, args.path, args.assets, local=args.local, schedule=not args.manual, viewport=args.viewport)
@@ -1198,6 +1460,18 @@ def command_once(args, root, default_project, invoke, settings):
                 schedule_error = daily and index.get("schedule_error")
             emit(dict(**projection, sources=results, source_id=key, schedule=schedule))
             return int(bool(schedule_error or projection["pending"] or any(s["error"] for s in results.values())))
+        if op == "ui-source":
+            import visual_external
+            owner = workspace.local_path(root, args.project, directory=True) if args.project else default_project
+            source = (args.source or owner).resolve()
+            visual_external._project_tree(source, owner)
+            emit(ui_source.inspect(root, owner, source, db, args.screen))
+            return 0
+        if op in {"visual-baseline","visual-publish"}:
+            import visual_external
+            return visual_external.command(args,root,default_project,db)
+        if op in {"design-changes","design-audit","design-ack","design-inbox","design-stage","design-propose","design-review"}:
+            return design_command(args, root, default_project, db)
         if op == "issue-context":
             emit(issue_context(db, root, args.issue_url, args.run_id))
             return 0
@@ -1209,7 +1483,12 @@ def command_once(args, root, default_project, invoke, settings):
                 with db:
                     if not db.execute("UPDATE health_findings SET decision='keep' WHERE id=? AND active=1", (args.id,)).rowcount:
                         raise ValueError("현재 점검에 표시된 제안 ID가 필요합니다.")
-            emit(health.report(db))
+            result = health.report(db)
+            if args.mode == "check":
+                result["team_design_followup"] = [{k:e[k] for k in ("run","revision","status")} for e in team_design.inbox(db) if e["status"] not in {"로컬 원본 반영", "원본과 일치"}]
+                if ui_policy.settings(root, default_project)["mappings"]:
+                    result["team_design_audit"] = design_audit.audit(root, default_project, db)
+            emit(result)
             return 0
         if op == "archive-reports":
             check_local_worker()
@@ -1260,19 +1539,48 @@ def command_once(args, root, default_project, invoke, settings):
             if args.issue_url:
                 issues.linked_issue(args.issue_url)
             registered = {row[0] for row in db.execute("SELECT revision FROM ui_reviews WHERE run=?", (run_id,))}
-            review = ui_review.render(args.directory.resolve(), args.source.resolve(), args.issue_url or "",
-                                      require_platforms=True, require_all_surfaces=True, legacy_revisions=registered)
+            source = args.source.resolve()
+            if args.project:
+                owner = workspace.local_path(root, args.project, directory=True)
+            elif source == root or root in source.parents:
+                owner = source
+            else:
+                owner = default_project
+            import visual_external
+            visual_external._project_tree(source, owner)
+            mode = args.surface_mode or ui_policy.settings(root, owner)["surface_mode"]
+            try:
+                review = ui_review.render(args.directory.resolve(), args.source.resolve(), args.issue_url or "", surface_mode=mode)
+            except ValueError:
+                if not registered:
+                    raise
+                review = ui_review.render(args.directory.resolve(), args.source.resolve(), args.issue_url or "",
+                                          legacy_revisions=registered)
+                if review["revision"] not in registered:
+                    raise ValueError("기존 형식의 판은 이미 해당 실행에 등록한 비교서만 허용됩니다.")
+            if args.approved_revision in registered and review["revision"] != args.approved_revision:
+                review = ui_review.render(args.directory.resolve(), args.source.resolve(), args.issue_url or "",
+                                          legacy_revisions={args.approved_revision})
+            source_info = ui_source.inspect(root, owner, args.source.resolve(), db,
+                                            {r.get("screen_id") for r in review["state_index"].values()})
+            ui_source.check_board(source_info, workspace.read_object(args.directory.resolve() / "screens.json"))
+            review["review_level"] = args.review_level
             version = review["revision"]
             if args.approved_revision and args.approved_revision != version:
                 raise ValueError("사용자가 검토한 화면과 가져오는 판이 다릅니다.")
-            guide_owner = default_project
-            if getattr(args, "project", None):
-                guide_owner = workspace.local_path(root, args.project, directory=True)
-            elif root == args.source.resolve() or root in args.source.resolve().parents:
-                guide_owner = args.source.resolve()
-            guide = style_guide.context(root, guide_owner)
+            guide = style_guide.context(root, owner)
             previous = ui_review.prior_validation(db, run_id, version)
             scope = ui_review.review_scope(review, guide, previous)
+            targets = {}
+            if args.approved_revision:
+                manifest = workspace.read_object(ui_review.local_file(args.directory.resolve(), "screens.json"))
+                if "design_targets" in manifest:
+                    targets = ui_review.design_targets(root, args.directory.resolve())
+                states = {v.get("screen_id") for v in review.get("state_index", {}).values()}
+                for mapping in ui_policy.settings(root, owner)["mappings"]:
+                    if mapping["screen_id"] in states and (root / mapping["design"]).is_file():
+                        name = mapping["design"]
+                        targets[name] = ui_review.digest(ui_review.local_file(root,name).read_bytes())
             if args.approved_revision and not args.validation_file:
                 raise ValueError("승인 등록에는 독립 검증 워커의 --validation-file이 필요합니다.")
             if args.validation_file:
@@ -1307,8 +1615,10 @@ def command_once(args, root, default_project, invoke, settings):
                            THEN excluded.status ELSE ui_reviews.status END""",
                            (run_id,version,version,str(target.relative_to(archive)),status,bool(args.validation_file)))
                 if args.approved_revision:
-                    design_master.register(db, run_id, version, guide_owner.relative_to(root).as_posix())
-            projection = design_master.sync_approvals(root, db) if args.approved_revision else None
+                    design_master.register(db, run_id, version, owner.relative_to(root).as_posix())
+                    if targets and not team_design.latest(db, run_id, version):
+                        team_design.save(db, run_id, version, "공유 여부 확인", dict(targets=targets, issue=args.issue_url))
+            projection = design_master.queue_projection(root) if args.approved_revision else None
             emit(dict(run=run_id, revision=version, path=str(target), review_scope=scope, design_master=projection,
                       captured_states=review["captured_states"]))
             return 0
@@ -1628,6 +1938,20 @@ def command_once(args, root, default_project, invoke, settings):
                        task=args.task, steps=[ROUTE] if args.name == "auto" else steps(args.name),
                        project=project, isolate=args.worktree, history=[], cursor=0, flags={},
                        state="ready", current=None, reworks=0, reason="")
+            cfg = ui_policy.settings(root,root/project)
+            run["ui_policy"] = {k:cfg[k] for k in ("preapproved_rules","surface_mode")}
+            if getattr(args, "ui_level", None):
+                run["ui_policy"]["minimum"] = args.ui_level
+            if getattr(args, "surface_mode", None):
+                run["ui_policy"]["surface_mode"] = args.surface_mode
+            if getattr(args, "team_screen", None):
+                run["team_pins"] = design_changes.snapshot(root, args.team_screen)
+                if set(run["team_pins"]) != set(args.team_screen):
+                    raise ValueError("연결된 팀 시안의 현재 화면 ID를 확인하세요.")
+            if getattr(args, "design_run", None) or getattr(args,"design_revision",None):
+                if args.name not in {"implementation", "bug-fix"}:
+                    raise ValueError("승인 시안의 인계는 implementation 또는 bug-fix 실행에 지정하세요.")
+                pin_approved(db, root, run, args.design_run, args.design_revision)
             if getattr(args, "regression", False):
                 run["flags"]["regression_check"] = True
             if getattr(args, "role", None):
@@ -1638,7 +1962,8 @@ def command_once(args, root, default_project, invoke, settings):
                     run["health_notice"] = notice
                     print(notice, file=sys.stderr, flush=True)
             if args.name == "ui-review":
-                run["flags"]["ui_review"] = True
+                run["ui_change"] = dict(level=run["ui_policy"].get("minimum", "interaction"), reason="단독 시안 검토")
+                run["flags"].update(ui_review=True, ui_flow=run["ui_change"]["level"] in ("feature","discovery"))
             if getattr(args, "ui_runtime", None):
                 run["ui_runtime"] = args.ui_runtime
             if args.qa_resource:
@@ -1694,10 +2019,21 @@ def command_once(args, root, default_project, invoke, settings):
                 revising = getattr(args, "revise", False)
                 ui_gate = (run.get("current") or {}).get("step") == "ui-approval" and run["state"] == "waiting"
                 sync_choice = (run.get("current") or {}).get("step") == "ui-sync-choice" and run["state"] == "waiting"
+                if getattr(args, "adopt_screen", None):
+                    if not revising or not ui_gate or args.request_id != run.get("request_id"):
+                        raise ValueError("시안 승인 질문에서 현재 요청 ID와 --revise로 새 버전 검토를 시작하세요.")
+                    for item in args.adopt_screen:
+                        key, _, value = item.rpartition("@")
+                        if key not in run.get("team_pins", {}) or not value.isdigit() or design_changes.snapshot(root,[key]).get(key) != int(value):
+                            raise ValueError("변경 비교에서 확인한 화면 ID와 최신 버전이 필요합니다.")
+                        run["team_pins"][key] = int(value)
                 if sync_choice:
                     if args.request_id != run.get("request_id") or not args.approve or args.answer.strip() not in {"반영", "건너뛰기"}:
                         raise ValueError("현재 질문 ID와 --approve, --answer 반영 또는 건너뛰기가 필요합니다.")
                     run["flags"]["ui_sync"] = args.answer.strip() == "반영"
+                    if not run["flags"]["ui_sync"]:
+                        team_design.save(db, run["id"], run["approved_ui"]["revision"], "반영 보류",
+                                         dict(targets=run["approved_ui"]["design_targets"], issue=run.get("work_issue")))
                     if run["flags"]["ui_sync"]:
                         for name, sha in run["approved_ui"]["design_targets"].items():
                             if ui_review.digest(ui_review.local_file(root, name).read_bytes()) != sha:
@@ -1710,12 +2046,19 @@ def command_once(args, root, default_project, invoke, settings):
                     if args.answer.strip() not in {"승인", "/approve"}:
                         raise ValueError("사용자가 해당 판을 승인하면 --answer 승인, 수정 의견은 --revise로 전달하세요.")
                     preview = run["ui_preview"]
+                    if run.get("ui_policy"):
+                        owner = destination(root, run)[0]
+                        screens = {v["screen_id"] for v in preview.get("state_index", {}).values() if v.get("screen_id")}
+                        run["ui_source"] = ui_source.inspect(root, owner, Path(run["directory"]), db, screens)
                     if any(s["id"] == "ui-design-review" for s in run["steps"]):
                         guide = style_guide.context(root, destination(root, run)[0])
                         ui_review.validation(dict(status="ok", validation=preview.get("validation")), preview, guide, root)
                     ui_review.verify(preview, Path(run["directory"]))
                     run["ui_preview"]["status"] = "승인"
                     run["approved_ui"] = run["ui_preview"]
+                    if preview.get("design_targets"):
+                        team_design.save(db, run["id"], preview["revision"], "공유 여부 확인",
+                                         dict(targets=preview["design_targets"], issue=run.get("work_issue")))
                 if needs_approval and not (args.approve or revising):
                     raise ValueError("사용자가 확정한 결정은 --approve와 함께 기록하세요. 거절은 workflow cancel로 종료하세요.")
                 policy_change = args.policy_change or run.get("pending_policy") is not None

@@ -97,9 +97,11 @@ def figure(image, title, boxes, size):
 PLATFORMS = {"desktop-web": "PC 웹", "mobile-web": "모바일 웹", "app": "앱"}
 
 
-def platform_coverage(spec, states, files, all_surfaces=False):
+def platform_coverage(spec, states, files, identified=False, *, affected=False):
     scope = spec["platform_scope"]
-    if not isinstance(scope, dict) or set(scope) != set(PLATFORMS):
+    if not isinstance(scope, dict) or not scope or scope.keys() - PLATFORMS.keys():
+        raise ValueError("platform_scope에 검토할 플랫폼과 프로젝트 근거를 기록하세요.")
+    if not affected and set(scope) != set(PLATFORMS):
         raise ValueError("PC 웹·모바일 웹·앱 각각의 적용 여부와 프로젝트 근거가 필요합니다.")
     expected = set()
     for platform, decision in scope.items():
@@ -109,7 +111,7 @@ def platform_coverage(spec, states, files, all_surfaces=False):
         required(decision, "reason")
         if decision["applies"]:
             expected.add(platform)
-    if all_surfaces:
+    if identified and not affected:
         expected = set(PLATFORMS)
         if spec.get("platform_exceptions"):
             raise ValueError("각 UX 상태를 세 플랫폼에서 모두 검토하세요. 미구현 플랫폼은 제안 전용입니다.")
@@ -120,16 +122,16 @@ def platform_coverage(spec, states, files, all_surfaces=False):
         platform = required(state, "platform")
         logical = required(state, "logical_state")
         key = logical
-        if all_surfaces:
+        if identified:
             screen = required(state, "screen_id")
             if not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", state[field])
                        for field in ("screen_id", "logical_state")):
                 raise ValueError("screen_id와 logical_state에는 안정적인 영문·숫자 식별자를 사용하세요.")
-            if platform not in PLATFORMS:
-                raise ValueError("알 수 없는 플랫폼입니다.")
+            if platform not in expected:
+                raise ValueError("해당 플랫폼은 이번 시안의 검토 범위에 없습니다.")
             if not scope[platform]["applies"] and (state.get("kind") != "new" or state.get("before")):
                 raise ValueError("미구현 플랫폼에는 원본 화면 없이 제안 시안만 표시하세요.")
-            key = (screen, logical)
+            key = f"{screen}/{logical}" if affected else (screen, logical)
             events = {}
             if not isinstance(state.get("transitions"), list):
                 raise ValueError("상태별 transitions 배열이 필요합니다.")
@@ -139,7 +141,7 @@ def platform_coverage(spec, states, files, all_surfaces=False):
                 if event != edge["event"] or event in events or not target or target.get("platform") != platform:
                     raise ValueError("각 UX 동작은 같은 플랫폼 안에서 고유한 event와 실제 목적 상태가 필요합니다.")
                 events[event] = (required(target, "screen_id"), required(target, "logical_state"))
-            if routes.setdefault(key, events) != events:
+            if not affected and routes.setdefault(key, events) != events:
                 raise ValueError(f"{screen}/{logical}에서 각 플랫폼의 대응 동작과 이동 목적 상태를 모두 표시하세요.")
         group = groups.setdefault(key, {})
         viewport = state.get("viewport")
@@ -165,7 +167,8 @@ def platform_coverage(spec, states, files, all_surfaces=False):
     return {"targets": scope, "exceptions": exceptions}
 
 
-def render(directory, source, issue="", *, require_platforms=False, require_all_surfaces=False, legacy_revisions=()):
+def render(directory, source, issue="", *, require_platforms=False, require_all_surfaces=False,
+           legacy_revisions=(), surface_mode=None):
     spec = json.loads(local_file(directory, "screens.json").read_text(encoding="utf-8"))
     evidence = required(spec, "capture_evidence")
     files = spec.get("source_files")
@@ -178,12 +181,17 @@ def render(directory, source, issue="", *, require_platforms=False, require_all_
     ids = [required(s, "id") for s in states]
     if len(set(ids)) != len(ids) or not all(re.fullmatch(r"[A-Za-z0-9_-]+", key) for key in ids):
         raise ValueError("화면 상태마다 고유한 영문·숫자 ID가 필요합니다.")
-    all_surfaces = any("screen_id" in state for state in states)
-    if require_all_surfaces and not all_surfaces and not legacy_revisions:
+    if surface_mode not in (None, "affected", "all"):
+        raise ValueError("화면 검토 모드는 affected 또는 all입니다.")
+    identified = any("screen_id" in state for state in states)
+    affected = surface_mode == "affected"
+    if surface_mode is not None and not identified:
+        raise ValueError("각 시안에 수정판에서도 유지할 screen_id가 필요합니다.")
+    if require_all_surfaces and not identified and not legacy_revisions:
         raise ValueError("새 시안의 각 상태에 screen_id를 지정하고 PC 웹·모바일 웹·앱을 모두 포함하세요.")
-    if all_surfaces and "platform_scope" not in spec:
+    if identified and "platform_scope" not in spec:
         raise ValueError("새 시안에는 platform_scope가 필요합니다.")
-    coverage = platform_coverage(spec, states, files, all_surfaces) if "platform_scope" in spec else None
+    coverage = platform_coverage(spec, states, files, identified, affected=affected) if "platform_scope" in spec else None
     if require_platforms and coverage is None and not legacy_revisions:
         raise ValueError("새 시안에는 플랫폼별 적용 근거(platform_scope)가 필요합니다.")
     state_index = {}
@@ -222,12 +230,12 @@ def render(directory, source, issue="", *, require_platforms=False, require_all_
                     raise ValueError("기존 화면 캡처 이후 소스가 바뀌었습니다.")
             if original_size != size:
                 raise ValueError("같은 기기·뷰포트와 배율로 기존 화면과 시안을 캡처하세요.")
-            left = figure(before, "현재 화면", [] if all_surfaces else state.get("before_regions", []), original_size)
+            left = figure(before, "현재 화면", [] if identified else state.get("before_regions", []), original_size)
         elif kind == "new" and not state.get("before"):
             left = '<figure><figcaption>신규 화면</figcaption><p>기존 화면 없음</p></figure>'
         else:
             raise ValueError("화면 종류는 existing 또는 new입니다. 신규 화면에는 기존 캡처를 넣지 마세요.")
-        proposal = all_surfaces and not coverage["targets"][state["platform"]]["applies"]
+        proposal = identified and not coverage["targets"][state["platform"]]["applies"]
         if proposal:
             left = '<figure><figcaption>제안 전용</figcaption><p>현재 제품에 구현된 플랫폼 화면이 없습니다.</p></figure>'
         links = []
@@ -239,14 +247,14 @@ def render(directory, source, issue="", *, require_platforms=False, require_all_
             if target not in ids:
                 raise ValueError(f"연결할 화면 상태가 없습니다: {target}")
             label = escape(required(states[ids.index(target)], "title"))
-            event_attr = f' data-event="{escape(edge["event"], quote=True)}"' if all_surfaces else ""
+            event_attr = f' data-event="{escape(edge["event"], quote=True)}"' if identified else ""
             links.append(f'<li{event_attr}>{escape(required(edge,"action"))} → <a href="#{target}">{label}</a></li>')
         attributes = ""
         if coverage:
             width, height = state["viewport"]
             attributes = (f' data-platform="{state["platform"]}" data-logical-state="{escape(state["logical_state"], quote=True)}"'
                           f' data-viewport="{width}x{height}" data-pixel-ratio="{escape(str(state.get("pixel_ratio", 1)), quote=True)}"')
-        if all_surfaces:
+        if identified:
             status = "proposal" if proposal else "live"
             attributes += f' data-screen-id="{state["screen_id"]}" data-design-status="{status}"'
         sections.append(f'<section id="{key}"{attributes}><h2>{title}</h2><p>{description}</p><p>진입 동작 · {trigger}</p>'
@@ -258,16 +266,18 @@ def render(directory, source, issue="", *, require_platforms=False, require_all_
                                 targets=[edge["to"] for edge in transitions])
         if coverage:
             state_index[key]["logical_state"] = state["logical_state"]
-        if all_surfaces:
+        if identified:
             state_index[key]["screen_id"] = state["screen_id"]
     nav = ' · '.join(f'<a href="#{s["id"]}">{escape(s["title"])}</a>' for s in states)
     if coverage:
         nav = " · ".join(f'<a href="#{s["id"]}">{PLATFORMS[s["platform"]]} · {escape(s["title"])}</a>' for s in states)
         coverage_lines = []
         for platform, label in PLATFORMS.items():
+            if platform not in coverage["targets"]:
+                continue
             decision = coverage["targets"][platform]
             status = "적용" if decision["applies"] else "범위 밖"
-            if all_surfaces and not decision["applies"]:
+            if identified and not affected and not decision["applies"]:
                 status = "제안 전용"
             coverage_lines.append(f"{label} · {status} · {decision['reason']} ({decision['source']})")
         for key, excluded in coverage["exceptions"].items():
@@ -276,6 +286,12 @@ def render(directory, source, issue="", *, require_platforms=False, require_all_
     style = ('*{box-sizing:border-box}body{font:16px/1.5 system-ui;margin:2vw;color:#182135}section{padding:20px 0;border-top:1px solid #aaa}'
              '.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}figure{margin:0;background:#f3f5f8;padding:8px}'
              'figcaption{font-weight:700}.shot{position:relative}.shot img,.shot svg{width:100%;display:block}.shot iframe{border:0;pointer-events:none}.shot i{position:absolute;border:3px solid #e11;pointer-events:none}')
+    if affected:
+        style += ('section:target{outline:2px solid #365ab2;outline-offset:4px;scroll-margin:1rem}'
+                  'section ul{display:flex;flex-wrap:wrap;gap:8px;padding:0;list-style:none}'
+                  'section li{position:relative;border:1px solid #aab7ca;border-radius:6px;padding:8px 12px}'
+                  'section li:focus-within,section li:hover{background:#e9effa}'
+                  'section li a::after{content:"";position:absolute;inset:0}')
     board = ('<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
              '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; frame-src about:; img-src data:; font-src data:; style-src \'unsafe-inline\'">'
               '<title>화면 변경 검토</title><style>' + style + '</style><main><h1>화면 변경 검토</h1>'
@@ -284,7 +300,7 @@ def render(directory, source, issue="", *, require_platforms=False, require_all_
              escape("\n".join(f"{name} · {sha}" for name, sha in hashes.items())) + '</pre></details>' + ''.join(sections) + '</main></html>').encode()
     if require_platforms and coverage is None and digest(board) not in legacy_revisions:
         raise ValueError("이전 등록 판과 다른 새 시안에는 platform_scope가 필요합니다.")
-    if require_all_surfaces and not all_surfaces and digest(board) not in legacy_revisions:
+    if require_all_surfaces and not identified and digest(board) not in legacy_revisions:
         raise ValueError("새 판에는 안정적인 screen_id와 세 플랫폼의 전체 UX 상태가 필요합니다.")
     path = directory / "comparison.html"
     with tempfile.NamedTemporaryFile(dir=directory, delete=False) as stream:
@@ -380,7 +396,7 @@ def validation(result, preview, guide, root, previous=None):
     for state in checks:
         required(checks, state)
     refs = data.get("comparisons")
-    if not isinstance(refs, list) or not refs:
+    if not isinstance(refs, list) or (not refs and preview.get("review_level") != "interaction"):
         raise ValueError("실제 서비스의 화면·동작을 대조한 출처와 관찰 결과가 필요합니다.")
     for ref in refs:
         required(ref, "service")
@@ -527,5 +543,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("--surface-mode", choices=("affected", "all"), default="affected")
     args = parser.parse_args()
-    print(json.dumps(render(args.directory.resolve(), args.source.resolve(), require_all_surfaces=True), ensure_ascii=False))
+    print(json.dumps(render(args.directory.resolve(), args.source.resolve(), surface_mode=args.surface_mode), ensure_ascii=False))

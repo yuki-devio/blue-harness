@@ -25,6 +25,7 @@ import workers
 import rules
 import workflow
 import style_guide
+import team_design
 import ui_review
 
 STYLE = Path(__file__).with_name("dashboard.css")
@@ -867,7 +868,8 @@ def design_guides(root):
 
 def review_archive(root, db, query):
     rows = []
-    for r in ui_review.archived(db, query):
+    archived = ui_review.archived(db, query)
+    for r in archived:
         issue = f"{r['repository']}#{r['number']}" if r["number"] else "연결 이슈 없음"
         params = urlencode(dict(id=r["run"], version=r["version"]))
         link = f'<a class="link" href="/ui-board?{esc(params)}">비교서 열기</a>'
@@ -882,6 +884,22 @@ def review_archive(root, db, query):
             'placeholder="번호 또는 저장소#번호" value="' + esc(query) + '"></label><button>조회</button></form>'
             + f'<h2>비교서 <em>{len(rows)}개</em></h2><section class="panel">'
             + table(["이슈", "실행", "승인 상태", "판 ID", "HTML"], rows, "저장된 화면 시안이 없습니다.") + '</section>')
+    if db and db.execute("SELECT 1 FROM sqlite_master WHERE name='team_design_events'").fetchone():
+        issues_by_run = {r["run"]: (f"{r['repository']}#{r['number']}" if r["number"] else "—") for r in archived}
+        followups = []
+        for entry in team_design.inbox(db):
+            run, revision = entry["run"], entry["revision"]
+            if query and run not in issues_by_run:
+                continue
+            proposal = entry.get("proposal")
+            link = "—"
+            if proposal:
+                params = urlencode(dict(id=run, revision=revision))
+                link = f'<a class="link" href="/team-preview?{esc(params)}">원본과 제안 비교</a>'
+            followups.append([esc(issues_by_run.get(run, "—")), anchor("/run", run, run),
+                              esc(entry["status"]), esc(entry.get("note") or "—"), link])
+        body += '<h2>팀 시안 반영 이력</h2>' + table(["담당 이슈", "실행", "반영 상태", "검토 의견", "변경 제안"],
+                                               followups, "이 범위의 팀 시안 변경 기록이 없습니다.")
     return page(root, "화면 시안", body, "/ui-reviews")
 
 
@@ -1207,6 +1225,19 @@ def handler(root):
                         return self.send(health_view(root, db), "text/html")
                     if url.path == "/ui-reviews":
                         return self.send(review_archive(root, db, query.get("q", "")), "text/html")
+                    if url.path == "/team-preview":
+                        if not db or not db.execute("SELECT 1 FROM sqlite_master WHERE name='team_design_events'").fetchone():
+                            return self.send_error(404)
+                        entry = team_design.latest(db, key, parse_qs(url.query).get("revision", [""])[0]) or {}
+                        proposal = entry.get("proposal", {})
+                        digest = proposal.get("digest", "")
+                        if not re.fullmatch("[0-9a-f]{64}", digest):
+                            return self.send_error(404)
+                        path = ui_review.local_file(runtime / "design-proposals", digest + "/comparison.html")
+                        data = path.read_bytes()
+                        if ui_review.digest(data) != proposal["html_sha256"]:
+                            return self.send_error(409)
+                        return self.send(data.decode("utf-8"), "text/html", board=True)
                     if url.path == "/ui-board":
                         version = parse_qs(url.query).get("version", [""])[0]
                         if not db or not db.execute("SELECT 1 FROM sqlite_master WHERE name='ui_reviews'").fetchone():

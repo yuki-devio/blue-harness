@@ -13,7 +13,7 @@ PLUGIN = Path(__file__).resolve().parents[1] / "plugins/blue-harness"
 CLI = PLUGIN / "scripts" / "blue.py"
 def surface_matrix(spec):
     """Provide the same test journey on each platform, preserving the original mobile IDs."""
-    spec["platform_scope"] = {k: dict(applies=k == "mobile-web", source="view.html", reason="test mobile project")
+    spec["platform_scope"] = {k: dict(applies=True, source="view.html", reason="test mobile project")
                               for k in ("desktop-web", "mobile-web", "app")}
     originals = spec["states"]
     spec["states"] = []
@@ -687,7 +687,7 @@ print(json.dumps(dict(obj,id=identifier,created_at='2026-12-08T10:00:00Z')))
         def run():
             (folder/"screens.json").write_text(json.dumps(spec))
             return self.call("ui-import", "--source", str(self.app), "--directory", str(folder),
-                             "--run-id", "screens", check=False)
+                             "--run-id", "screens", "--surface-mode", "all", check=False)
         self.assertNotEqual(run().returncode, 0)
         spec["platform_scope"] = {key:dict(applies=key!="app",source="platforms.md",reason="프로젝트 범위")
                                   for key in ("desktop-web", "mobile-web", "app")}
@@ -844,7 +844,36 @@ print(json.dumps(dict(obj,id=identifier,created_at='2026-12-08T10:00:00Z')))
         self.responses(answer(sync_file="product/시안.md"), answer(), answer(), answer(evidence=["상태 검증"]))
         end = json.loads(self.call("resume", rid, "--approve", "--request-id", gate["request_id"], "--answer", "반영").stdout)
         self.assertEqual(end["state"], "completed", end)
-        self.assertEqual(team.read_text(), "승인 상태 반영")
+        self.assertEqual(team.read_text(), "기존 팀 시안")
+        entries = json.loads(self.call("design-inbox").stdout)
+        self.assertEqual(entries[0]["status"], "팀 원본 검토 대기")
+        self.assertTrue(Path(entries[0]["proposal"]["path"]).is_file())
+        from urllib.parse import urlencode
+        from urllib.request import urlopen
+        dashboard = subprocess.Popen([sys.executable, str(CLI), "dashboard", "--workspace", str(self.root), "--port", "0"],
+                                     stdout=subprocess.PIPE, text=True)
+        try:
+            url = dashboard.stdout.readline().split(" · ")[1].strip().rstrip("/")
+            with urlopen(url + "/ui-reviews?q=12", timeout=5) as resp:
+                page = resp.read().decode()
+            self.assertIn("팀 시안 반영 이력", page)
+            self.assertIn("원본과 제안 비교", page)
+            params = urlencode(dict(id=rid, revision=entries[0]["revision"]))
+            with urlopen(url + "/team-preview?" + params, timeout=5) as resp:
+                self.assertEqual(resp.read(), Path(entries[0]["proposal"]["path"]).read_bytes())
+        finally:
+            dashboard.terminate()
+            dashboard.wait(timeout=5)
+            dashboard.stdout.close()
+        follow = ["start", "implementation", "--project", "app", "--task", "승인된 폼 구현",
+                  "--design-run", rid, "--design-revision", revised["ui_preview"]["revision"]]
+        self.responses(answer(flags=dict(implementation_design=False,implementation_plan=False,ui_review=True)),
+                       answer(), answer(), answer(evidence=["폼 상태 검사"]))
+        linked = json.loads(self.call(*follow).stdout)
+        self.assertEqual((linked["state"], linked["design_basis"]["run"]), ("completed", rid))
+        self.app.joinpath("view.css").write_text("p{color:red}")
+        self.assertNotEqual(self.call(*follow, check=False).returncode, 0)
+        self.app.joinpath("view.css").write_text("p{color:blue}")
         retrospective = Path(end["retrospective_path"]).read_text()
         for note in ("오류 상태에서 버튼과 겹침", "오류 문구 수정"):
             self.assertIn(note, retrospective)
@@ -873,7 +902,26 @@ print(json.dumps(dict(obj,id=identifier,created_at='2026-12-08T10:00:00Z')))
                 approved = json.loads(self.call("resume", start["id"], "--approve", "--request-id",
                                       approved["request_id"], "--answer", "건너뛰기").stdout)
             self.assertEqual(approved["state"], "completed")
-            self.assertEqual(team.read_text(), "승인 상태 반영")
+            self.assertEqual(team.read_text(), "기존 팀 시안")
+        entries = json.loads(self.call("design-inbox").stdout)
+        self.assertEqual(entries[0]["status"], "반영 보류")
+
+    def test_visual_change_uses_project_rule_and_requires_real_qa_capture(self):
+        (self.app / "view.html").write_text("<button>닫기</button>")
+        policy = dict(preapproved_rules={"copy":"기존 동작의 문구 수정"})
+        (self.app / ".blue-harness.json").write_text(json.dumps(dict(ui_review=policy)))
+        change = dict(level="visual", reason="문구만 변경", screens=["reader"], checks=["닫기"], files=["view.html"], rule_id="copy")
+        flags = dict(implementation_plan=False, implementation_design=False, ui_review=True)
+        self.responses(answer(flags=flags, ui_change=change), answer(), answer(), answer(evidence=["QA 완료"]))
+        state = json.loads(self.call("start", "implementation", "--project", "app", "--task", "닫기 문구 수정").stdout)
+        self.assertEqual((state["state"], state["current"]["step"]), ("waiting", "qa"))
+        steps = [json.loads(line)[2]["step"] for line in self.trace.read_text().splitlines()]
+        self.assertFalse(any("격리된 복사본" in step for step in steps))
+        self.assertIn("visual-evidence.json", state["reason"])
+        change["rule_id"] = "unknown"
+        self.responses(answer(flags=flags, ui_change=change), answer("blocked", summary="원본 캡처 대기"))
+        state = json.loads(self.call("start", "implementation", "--project", "app", "--task", "버튼 검토").stdout)
+        self.assertEqual((state["current"]["step"], state["ui_change"]["level"]), ("ui-preview", "interaction"))
 
     def test_approval_visible_only_after_delivery(self):
         self.responses(answer("decision", question="누가 수정합니까?", options=["대표", "모두"]))

@@ -101,9 +101,20 @@ def prepare(root, run, source, role, runtime, project_rules, project, memory):
                    source_directory=str(source), working_directory=str(draft), project_rules=project_rules,
                    work_issue=run.get("work_issue"), policy=run.get("applied_policies", []),
                    implementation_plan=run.get("implementation_plan", []))
+    if role != "backend" and run.get("ui_source"):
+        context["ui_source"] = run["ui_source"]
+    if run.get("team_pins"):
+        context["team_design_versions"] = run["team_pins"]
+    if run.get("ui_change"):
+        context["ui_change"] = run["ui_change"]
+    if role != "backend" and run.get("ui_change", {}).get("level") == "visual":
+        import visual_evidence
+        context["visual_evidence_directory"] = str(visual_evidence.evidence_dir(root,run["id"]))
+        context["capture_helper"] = str(PLUGIN/"scripts/ui_capture.py")
+        context["visual_evidence"] = dict(directory=context["visual_evidence_directory"], instructions=visual_evidence.PROMPT)
     context.update(memory)
     context["assigned_roles"] = run.get("implementation_roles", [])
-    if role != "backend" and run.get("flags", {}).get("ui_review"):
+    if role != "backend" and (run.get("flags", {}).get("ui_review") or run.get("design_basis")):
         approved = run.get("approved_ui")
         if not approved:
             raise ValueError("화면 승인 전 클라이언트 워커를 시작할 수 없습니다.")
@@ -202,7 +213,8 @@ def work(root, run_id, key):
                       "JSON 객체로 status(ok/decision/blocked), summary, 필요한 question·reason·report를 반환한다.\n"
                       + knowledge.PROMPT + "\n" + json.dumps(context, ensure_ascii=False))
             response = blue.run_cli(worker["runtime"], folder/"work", prompt, writable=True, capture=True,
-                                    observer=dict(root=str(root), run=run_id, source=job["workflow"], worker=worker),
+                                    observer=dict(root=str(root), run=run_id, source=job["workflow"], worker=worker,
+                                                  visual_evidence=bool(context.get("visual_evidence"))),
                                     cancel_file=folder / "cancelled")
             if response.returncode:
                 raise ValueError(f"실행기 종료 코드 {response.returncode}")

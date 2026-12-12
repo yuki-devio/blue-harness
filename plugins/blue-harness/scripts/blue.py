@@ -1,5 +1,6 @@
 """워크스페이스 초기화, 실행기 선택, 역할 실행과 워크플로우 명령을 처리한다."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -42,8 +43,8 @@ def project_root(catalog_root=None):
 def settings(root):
     path = root / ".blue-harness.json"
     config = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    if not isinstance(config, dict) or config.keys() - {"primary", "agents"}:
-        raise ValueError(f"{path}: primary, agents만 설정할 수 있습니다.")
+    if not isinstance(config, dict) or config.keys() - {"primary", "agents", "ui_review"}:
+        raise ValueError(f"{path}: primary, agents, ui_review를 설정할 수 있습니다.")
     primary = config.get("primary", "claude")
     agents = config.get("agents", {})
     if primary not in RUNTIMES or not isinstance(agents, dict):
@@ -82,7 +83,8 @@ def register_codex(root):
         # 0.4 generated the same TOML with the role body before the new rubric.
         legacy_body = instructions.partition("\n\n## 기본 평가 기준과 보고 형식")[0]
         legacy = content.replace(json.dumps(instructions, ensure_ascii=False), json.dumps(legacy_body, ensure_ascii=False))
-        if old != legacy:
+        prior_reviewer = role == "ui-ux-reviewer" and hashlib.sha256(old.encode()).hexdigest() == "e4b67090eacb994a10580fbcf24bf26cb01f828a82af33f48996cf69c878dc35"
+        if old != legacy and not prior_reviewer:
             raise ValueError(f"기존 에이전트와 충돌합니다: {target}")
         upgrades[target] = (old, content)
     directory.mkdir(parents=True, exist_ok=True)
@@ -131,9 +133,14 @@ def run_role(runtime, role, task, root, context="", skill=None, observer=None):
 
 def run_cli(runtime, root, prompt, writable, capture=False, observer=None, cancel_file=None):
     compare = capture and observer and observer.get("compare_outputs")
+    extra = []
+    if writable and observer and observer.get("visual_evidence"):
+        import visual_evidence
+        folder = visual_evidence.evidence_dir(Path(observer["root"]), observer["run"])
+        extra = ["--add-dir", str(folder)]
     if runtime == "codex":
         sandbox = "workspace-write" if writable else "read-only"
-        args = ["codex", "exec", "--sandbox", sandbox]
+        args = ["codex", "exec", "--sandbox", sandbox, *extra]
         if subprocess.run(["git", "rev-parse", "--git-dir"], cwd=root,
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
             args.append("--skip-git-repo-check")
@@ -144,6 +151,7 @@ def run_cli(runtime, root, prompt, writable, capture=False, observer=None, cance
         args = ["claude", "-p", "--output-format", "text"]
         if compare:
             args = ["claude", "-p", "--verbose", "--output-format", "stream-json"]
+        args += extra
         if not writable:
             args += ["--permission-mode", "plan"]
     env = {**os.environ, "BLUE_HARNESS_CHILD": "1"}

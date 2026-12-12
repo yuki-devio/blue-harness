@@ -12,7 +12,7 @@
 | --- | --- | --- | --- |
 | [harness-auditor · 하네스 정기점검 에이전트](plugins/blue-harness/agents/harness-auditor.md) | 반복 분석 지침과 깨진 참조, 단계별 입력 크기를 점검한다. | “하네스 정기점검해 줘.” | 요청 시 health-check의 audit 단계 |
 | [ui-ux-reviewer · UI/UX 검증 에이전트](plugins/blue-harness/agents/ui-ux-reviewer.md) | 프로젝트 스타일 가이드와 실제 서비스 사례에 비추어 모든 상태를 검사하고 수정 지점을 설계자에게 전달한다. | “시안의 버튼 위치와 오류 동작을 검증해줘.” | 새 시안이 생성될 때마다 사용자 승인 전 |
-| [ui-ux · UI/UX 설계 에이전트](plugins/blue-harness/agents/ui-ux.md) | 실제 소스와 상태별 시안을 HTML에서 비교하고 승인·수정 의견을 받는다. | “사진 등록 화면의 변경 시안을 보여줘.” | ui-review 또는 구현·버그 수정 중 화면이 바뀔 때 |
+| [ui-ux · UI/UX 설계 에이전트](plugins/blue-harness/agents/ui-ux.md) | 실제 소스와 상태별 시안을 HTML에서 비교하고 승인·수정 의견을 받는다. | “사진 등록 화면의 변경 시안을 보여줘.” | ui-review 또는 구현·버그 수정에서 동작·흐름·새 화면 시안이 필요할 때 |
 | [router · 업무 분류 에이전트](plugins/blue-harness/agents/router.md) | 시작할 흐름을 고른다. | “이 요청이 버그 수정인지 정책 변경인지 분류해 줘.” | 흐름을 자동 선택하는 `workflow start auto`의 첫 단계 |
 | [specification · 기획·명세 에이전트](plugins/blue-harness/agents/specification.md) | 사용자 동작·예외·인수 조건을 정의한다. | “환불 기한을 바꾸면 어떤 요구사항과 인수 조건이 달라져?” | 신규 기능의 영향 분석·요구사항 작성, 정책 변경의 영향 분석·인수 조건 갱신, 사용자 결정 전 선택지 정리 |
 | [policy · 정책 원본 편집 에이전트](plugins/blue-harness/agents/policy.md) | 승인된 규칙을 소유 프로젝트의 원본에 반영한다. | “확정한 환불 기한을 REFUND-01 원본에 반영해 줘.” | 정책 변경 흐름에서 영향 분석을 마치고 원본을 편집할 때 |
@@ -169,3 +169,5 @@
 | `regression-test` 회귀 비교 워크플로우 | 지정한 과거 버전과 현재 버전에서 동일한 검사를 수행해 결과를 대조한다. |
 | `reports.py` · `regression.py` | 실제 실행 결과를 대조하고 개발자용 HTML과 실행 이력을 연결한다. |
 | `work_scope.py` · `parallel_work.py` | 이슈별 담당 범위를 확인하고 독립적인 역할을 별도 사본에 배정해 합류한다. |
+
+팀 시안 관리에서 `ui-source`는 작업 폴더가 팀 코드의 화면 변경을 포함하는지 확인한다. `design-audit`는 Git 변경의 시안 반영 여부를 점검한다. `design-inbox`는 보류·검토 대기 상태를 조회하고 `design-review`는 실제 원본과 제안 사본의 차이를 보여주고 결정을 기록한다.

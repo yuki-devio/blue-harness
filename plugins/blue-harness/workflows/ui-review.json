@@ -3,11 +3,17 @@
   "description": "실제 소스의 화면과 상태별 시안을 비교하고 사용자 승인 또는 수정 의견을 받는다.",
   "steps": [
     {
+      "id": "ui-flow",
+      "agent": "ui-ux",
+      "skill": "ui-ux-review",
+      "when": "ui_flow",
+      "task": "사용자 과업, 진입→주 행동→종료, 기존 패턴과 재사용할 컴포넌트를 먼저 정리한다. 큰 공통 결정은 별도 UX 이슈를 제안하고 선택이 필요하면 decision으로 실제 사람에게 묻는다. 합의된 경로와 검증 사례를 인계한다."
+    },
+    {
       "id": "ui-preview",
       "agent": "ui-ux",
       "skill": "ui-ux-review",
       "platform_review": true,
-      "all_surface_review": true,
       "task": "실제 소스의 기준 화면을 캡처하거나 원본 HTML·CSS를 렌더링한다. 격리된 복사본에서 화면별 상태·이동·변경 범위를 비교하는 시안을 만들고 관련 팀 시안 원본을 확인한다.",
       "when": "ui_review"
     },
@@ -28,7 +34,7 @@
     {
       "id": "ui-sync-choice",
       "when": "ui_has_target",
-      "approval": "승인한 판을 다음 기존 팀 시안 원본에도 반영할까요?"
+      "approval": "승인판으로 기존 팀 시안의 변경 제안을 준비할까요?"
     },
     {
       "id": "ui-sync",

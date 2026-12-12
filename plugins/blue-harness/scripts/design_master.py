@@ -1,5 +1,5 @@
 """Build the private Pen canvas from approved comparisons and linked design sources."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import fcntl
 import getpass
@@ -7,6 +7,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sqlite3
+import subprocess
+import sys
 import tempfile
 
 import workspace
@@ -128,19 +131,24 @@ def canvas(index):
 
 
 def save(base, index):
-    # The index is authoritative. Regenerate the projection after an interrupted write.
-    write(base / "index.json", (json.dumps(index, indent=2, ensure_ascii=False)+"\n").encode())
+    # Publish the receipt only after the corresponding canvas is on disk.
     write(base / "atlas.js", canvas(index))
+    write(base / "index.json", (json.dumps(index, indent=2, ensure_ascii=False)+"\n").encode())
 
 
 def sync_approvals(root, db):
     from design_approval import read_board
     errors = {}
     with locked(root) as (base, index):
-        for run, revision, path, project, author, date in db.execute("""
-            SELECT a.run, a.revision, u.path, a.project, a.author, a.approved_at
+        # Release SQLite's read transaction before potentially slow browser renders.
+        approvals = db.execute("""
+            SELECT a.run, a.revision, u.path, a.project, a.author, a.approved_at, i.repository, i.number
             FROM design_approvals a JOIN ui_reviews u ON u.run=a.run AND u.revision=a.revision
-            WHERE u.status='승인' ORDER BY a.rowid"""):
+            LEFT JOIN run_issues i ON i.run=a.run
+            WHERE u.status='승인' ORDER BY a.rowid""").fetchall()
+        with db:
+            db.execute("DELETE FROM preferences WHERE key='design_projection_error'")
+        for run, revision, path, project, author, date, repository, number in approvals:
             receipt = run + "/" + revision
             if receipt in index["approvals"]:
                 continue
@@ -150,9 +158,8 @@ def sync_approvals(root, db):
                 if target.resolve() != target or archive not in target.parents:
                     raise ValueError("승인판 경로를 확인하세요.")
                 states = read_board(target, revision, base / "assets")
-                issue = db.execute("SELECT repository, number FROM run_issues WHERE run=?", (run,)).fetchone()
                 meta = dict(author=author, date=date, source="로컬 승인", run=run, revision=revision,
-                            issue=f"{issue[0]}#{issue[1]}" if issue else "")
+                            issue=f"{repository}#{number}" if repository else "")
                 for screen_id in dict.fromkeys(s["screen_id"] for s in states):
                     selected = [s for s in states if s["screen_id"] == screen_id]
                     version(index, f"local/{project}/{screen_id}", screen_id, selected, meta, merge=True)
@@ -161,6 +168,7 @@ def sync_approvals(root, db):
                 errors[receipt] = str(exc)
                 # Preserve approval order if two revisions affect the same screen.
                 break
+        index["projection_errors"] = errors
         return dict(path=str(base / "service.pen"), pending=errors, screens=len(index["screens"]))
 
 
@@ -169,11 +177,98 @@ def register(db, run, revision, project):
                       (run, revision, project, getpass.getuser(), now())).rowcount
 
 
-def report(root):
-    with locked(root) as (base, index):
-        return dict(path=str(base/"service.pen"), history=str(base/"index.json"), schedule=index.get("schedule"),
-                    sources={key: {k: v for k, v in source.items() if k != "files"}
-                             for key, source in index["sources"].items()},
-                    screens=[dict(id=key, history=[{k: v for k, v in rev.items() if k != "states"}
-                                                   for rev in screen["history"]])
-                             for key, screen in index["screens"].items()])
+def _db(root, mode):
+    path = workspace.state_dir(root) / "runtime/workflows.sqlite3"
+    if path.resolve() != path:
+        raise ValueError("실행 기록 경로를 확인하세요.")
+    return sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True, timeout=10)
+
+
+def _worker_error(root, error):
+    # Keep infrastructure failures visible even when the local canvas is unwritable.
+    with closing(_db(root, "rw")) as db, db:
+        db.execute("INSERT OR REPLACE INTO preferences VALUES('design_projection_error', ?)", (str(error),))
+
+
+def queue_projection(root):
+    """Wake a detached renderer after the transaction registering an approval commits."""
+    try:
+        base = directory(root)
+        fd = os.open(base / ".projection.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return dict(state="queued", path=str(base / "service.pen"))
+            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), str(root), str(fd)],
+                             pass_fds=(fd,), start_new_session=True, cwd=root,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        finally:
+            # The child inherits the same open file description and owns the lock.
+            os.close(fd)
+        return dict(state="queued", path=str(base / "service.pen"))
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        try:
+            _worker_error(root, exc)
+        except (sqlite3.Error, OSError, ValueError):
+            pass
+        return dict(state="failed", error=str(exc), retry="workflow design-sync")
+
+
+def _worker(root, guard):
+    with os.fdopen(guard, "a"), closing(_db(root, "rw")) as db:
+        def latest():
+            return db.execute("SELECT COALESCE(MAX(rowid),0) FROM design_approvals").fetchone()[0]
+
+        while True:
+            head = latest()
+            sync_approvals(root, db)
+            # A caller finding us busy may already have added another approval.
+            # Release before the final query: a later caller can always wake a worker.
+            fcntl.flock(guard, fcntl.LOCK_UN)
+            if latest() == head:
+                return
+            try:
+                fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return
+
+
+def report(root, db=None):
+    """Read one atomically published index and its pending approvals without rendering."""
+    base = workspace.state_dir(root) / "runtime/design-master"
+    path = base / "index.json"
+    if path.resolve() != path:
+        raise ValueError("로컬 전체 시안 인덱스의 경로를 확인하세요.")
+    if db is None and (base.parent / "workflows.sqlite3").is_file():
+        with closing(_db(root, "ro")) as reader:
+            return report(root, reader)
+    index = workspace.read_object(path) if path.is_file() else dict(screens={}, sources={}, approvals={})
+    pending = {}
+    errors = dict(index.get("projection_errors", {}))
+    if db is not None:
+        for run, revision in db.execute("SELECT run, revision FROM design_approvals ORDER BY rowid"):
+            receipt = run + "/" + revision
+            if receipt not in index["approvals"]:
+                pending[receipt] = errors.get(receipt, "반영 대기")
+        failed = db.execute("SELECT value FROM preferences WHERE key='design_projection_error'").fetchone()
+        if pending and failed:
+            errors["worker"] = failed[0]
+    projection = dict(state="failed" if errors else "pending" if pending else "current", count=len(pending),
+                      errors=errors)
+    return dict(path=str(base/"service.pen"), history=str(path), schedule=index.get("schedule"),
+                projection=projection, pending=pending,
+                sources={key: {k: v for k, v in source.items() if k != "files"}
+                         for key, source in index["sources"].items()},
+                screens=[dict(id=key, history=[{k: v for k, v in rev.items() if k != "states"}
+                                               for rev in screen["history"]])
+                         for key, screen in index["screens"].items()])
+
+
+if __name__ == "__main__":
+    root = Path(sys.argv[1]).resolve()
+    try:
+        _worker(root, int(sys.argv[2]))
+    except Exception as exc:
+        _worker_error(root, exc)
+        raise

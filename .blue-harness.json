@@ -2,5 +2,11 @@
   "primary": "codex",
   "agents": {
     "reviewer": "codex"
+  },
+  "ui_review": {
+    "surface_mode": "affected",
+    "preapproved_rules": {},
+    "mappings": [],
+    "team_delivery": "local-review"
   }
 }
