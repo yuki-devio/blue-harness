@@ -65,7 +65,7 @@ def prior(history, step, role):
     for i in sorted(set(latest.values())):
         entry = history[i-1]
         row = dict(entry=i, step=entry.get("step"), status=entry["status"])
-        for k in ("summary", "reason", "question", "report", "project_rules", "handoff", "evidence"):
+        for k in ("summary", "reason", "question", "report", "project_rules", "handoff", "evidence", "graph_analysis", "knowledge_impact"):
             if k not in entry:
                 continue
             value = entry[k]

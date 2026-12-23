@@ -15,6 +15,10 @@ description: Blue Harness의 프로젝트별 기획·정책·설계·구현·리
 
 프로젝트별 GitHub 이슈 제목·본문·라벨 양식 설정 요청은 [issue-management](../issue-management/SKILL.md)에 따라 이슈 담당 프로젝트의 `.blue-harness/issues.json`에 반영한다.
 
+## UI 검토 도구와 스토리보드 생략
+
+기본 `ui_review.design_tool`은 `html`이다. 사용자가 Figma나 Pen을 선택하면 해당 도구로 설정한다. 기존 스타일·UX 패턴이 명확한 표현 변경은 `existing-ux-pattern` 기본 승인 규칙과 실제 원본 근거로 분류하고 QA 전후 대조를 수행한다. 프로젝트가 자체 `preapproved_rules`를 명시하면 그 설정을 적용한다. 동작·화면 흐름이 바뀌거나 해결할 설계 결정이 있으면 스토리보드 검토를 거친다.
+
 ## 서비스 Figma 작업 파일 연결
 
 개발자가 작업용 Figma Design URL을 지정하면 대상 프로젝트 `.blue-harness.json`의 `ui_review.design_tool`을 `figma`로, `figma_file`을 해당 URL로 저장한다. 같은 서비스의 여러 저장소에서 공통 파일을 쓰려면 워크스페이스 루트에 한 번 설정한다. 팀 기획 원본, 개인 작업용 파일의 구분을 유지하고 이전 판의 링크를 재작성하지 않는다. 관련 CLI의 원격 Figma MCP 연결과 편집 권한을 확인한다.

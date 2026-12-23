@@ -6,7 +6,7 @@
       "id": "impact",
       "agent": "specification",
       "skill": "impact-analysis",
-      "task": "현재 규칙과 요청의 차이를 조사하고 사용자 결정이 필요하면 decision으로 반환한다. 기술 설계·계획 변경 필요 여부를 판단한다.",
+      "task": "현재 규칙과 요청의 차이를 조사하고 사용자 결정이 필요하면 decision으로 반환한다. 기술 설계·계획 변경 필요 여부를 판단한다. 연결된 정책, 기능, 소비자 및 데이터 관계를 원문과 비교해 요구사항에 반영할 영향을 정리한다.",
       "assess": [
         "design",
         "plan"
@@ -17,20 +17,21 @@
       "id": "requirements",
       "agent": "specification",
       "skill": "documentation-update",
-      "task": "승인된 기능 요구사항과 인수 조건을 담당 프로젝트 형식에 반영한다."
+      "task": "승인된 기능 요구사항과 인수 조건을 담당 프로젝트 형식에 반영한다. 확인된 영향과 예외를 인수 조건으로 명시한다."
     },
     {
       "id": "design",
       "agent": "architect",
       "skill": "documentation-update",
-      "task": "승인된 변경을 프로젝트 관례에 맞는 기술 설계에 반영한다.",
+      "task": "승인된 변경을 프로젝트 관례에 맞는 기술 설계에 반영한다. 영향 계약을 실제 설계와 실패·복구 사례에 연결한다.",
       "when": "design"
     },
     {
       "id": "plan",
       "agent": "planner",
       "skill": "plan-generation",
-      "task": "진행 중인 계획과 작업 단위에 승인된 차이를 반영한다."
+      "task": "진행 중인 계획과 작업 단위에 승인된 차이를 반영한다.",
+      "when": "plan"
     },
     {
       "id": "review",

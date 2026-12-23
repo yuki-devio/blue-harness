@@ -20,7 +20,7 @@ def _identity(proposal):
 
 
 def _directory(root):
-    base = workspace.state_dir(root) / "runtime/design-proposals"
+    base = workspace.runtime_dir(root) / "design-proposals"
     if base.resolve() != base:
         raise ValueError("팀 시안 제안 폴더 경로를 확인하세요.")
     return base

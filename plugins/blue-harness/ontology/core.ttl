@@ -1,0 +1,26 @@
+@prefix bh: <urn:blue-harness:> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+bh:Feature a owl:Class .
+bh:Data a owl:Class .
+bh:Policy a owl:Class .
+bh:State a owl:Class .
+bh:Action a owl:Class .
+bh:EdgeCase a owl:Class .
+bh:Implementation a owl:Class .
+bh:Test a owl:Class .
+bh:Evidence a owl:Class .
+bh:SourceFragment a owl:Class .
+bh:SpecFragment a owl:Class ; rdfs:subClassOf bh:SourceFragment .
+bh:CodeFragment a owl:Class ; rdfs:subClassOf bh:SourceFragment .
+bh:requires a owl:ObjectProperty .
+bh:affects a owl:ObjectProperty .
+bh:implements a owl:ObjectProperty ; owl:inverseOf bh:implementedBy .
+bh:implementedBy a owl:ObjectProperty .
+bh:tests a owl:ObjectProperty ; owl:inverseOf bh:testedBy .
+bh:testedBy a owl:ObjectProperty .
+bh:hasEvidence a owl:ObjectProperty ; rdfs:range bh:Evidence .
+bh:dependsOn a owl:TransitiveProperty .
+bh:hasState a owl:ObjectProperty .
+bh:hasAction a owl:ObjectProperty .
+bh:hasEdgeCase a owl:ObjectProperty .

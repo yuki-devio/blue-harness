@@ -3,6 +3,8 @@ name: ui-ux-review
 description: 실제 실행 화면 또는 프로젝트 자체 HTML·CSS 렌더링과 변경 시안을 상태별로 대조하고 사용자 피드백과 판별 승인을 받는다.
 ---
 
+기본 산출물은 실제 소스와 사용자 상태·전이를 담은 로컬 HTML 스토리보드다. 구현 전 점검에서 기존 스타일 가이드·UX 패턴의 근거로 결과가 명확한 기존 화면 표현 변경을 `visual` 및 승인된 규칙으로 분류하면 시안을 생략하고 구현 전후 실제 화면을 검증한다. 새로운 동작, 상태, 정책, 화면 또는 미정 디자인 결정은 이 스토리보드 절차를 사용한다.
+
 단독 시안은 `workflow start ui-review --project <프로젝트> --task "<요청>"`으로 시작한다. 구현이나 버그 수정은 같은 실행의 ui-preview 및 ui-approval을 사용한다.
 
 1. 요청 범위의 실제 화면 소스를 읽는다. 라우트, 상태 소유자, 폼 검증, 비동기 응답, 권한, 화면 이동과 기존 디자인 토큰·폰트·컴포넌트를 기록한다. 실제 뷰포트, 배율, 테마, 언어, 로그인·데이터 조건을 고정한다. 개인 정보가 있는 실데이터 대신 같은 레이아웃을 재현하는 테스트 계정을 사용한다.
@@ -13,7 +15,7 @@ description: 실제 실행 화면 또는 프로젝트 자체 HTML·CSS 렌더링
 
 ### Figma 작업 파일과 담당 프레임
 
-기본 도구는 Figma다. 개발자가 서비스의 작업용 Design 파일 URL을 주면 그 프로젝트의 `.blue-harness.json`의 `ui_review.figma_file`에 등록한다. 기존 설정을 보존한다. 파일 URL이 없으면 연결 위치를 안내하고 기존 소스 기반 HTML 비교서를 제공한다. 설정된 파일의 권한이나 MCP가 없으면 실패 사유를 보고하고 다른 파일을 생성하지 않는다.
+`design_tool=figma`를 명시하거나 기존에 등록된 서비스 Figma 파일을 선택한 경우에만 아래 Figma 절차를 적용한다. 개발자가 서비스의 작업용 Design 파일 URL을 주면 그 프로젝트의 `.blue-harness.json`의 `ui_review.figma_file`에 등록한다. 기존 설정을 보존한다. 파일 URL이 없으면 연결 위치를 안내하고 기존 소스 기반 HTML 비교서를 제공한다. 설정된 파일의 권한이나 MCP가 없으면 실패 사유를 보고하고 다른 파일을 생성하지 않는다.
 
 1. ui-preview 총괄은 figma_target, figma_template와 실제 화면 상태를 확인한다. Orca에서는 brief의 ui_review_policy.figma_file, 담당 이슈의 소문자 owner/repo#번호(이슈가 없으면 run:orca:<Run ID>), run=orca:<Run ID>, page=이슈 시안으로 같은 target을 조립한다. 승인된 서비스 작업 파일에서 원격 Figma MCP use_figma로 `templates/figma-section.js`의 prepareIssueFrames(target, 판 폴더명, states, 짧은 작업명)를 호출한다. 함수의 반환값을 screens.json의 figma에 그대로 저장한다. 같은 섹션과 판을 재시도할 때 기존 프레임을 재사용한다. 독립된 수정판은 새 판 폴더명을 사용한다. 새 파일·프로젝트, 이슈별 페이지 또는 팀 공용 라이브러리를 생성하지 않는다.
 2. 담당자는 실제 소스에서 before와 캡처 영수증을 준비한다. 원본 UI를 임의로 그리지 않는다. 각 화면 상태에 제목, viewport, pixel_ratio, 전이와 수정 범위를 기록한다. 결과 JSON의 figma_flows에 `[{"id":"photos","task":"사진 선택·재시도","states":["photo-error"]}]`와 같이 서로 겹치지 않는 담당을 반환한다. 독립 흐름 하나도 지원한다. 통합이 필요하면 screens.json.figma_integration에 task와 별도 states를 지정한다. 모든 상태에 한 명의 편집자가 있어야 한다.

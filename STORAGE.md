@@ -1,6 +1,6 @@
 # Blue Harness 로컬 저장 구조
 
-워크스페이스마다 `.blue-harness/runtime/`에 실행 기록을 보관한다. 플러그인 업데이트와 작업 기록의 수명은 독립적이다. 작업 기록을 백업하거나 다른 컴퓨터로 옮길 때는 실행이 끝난 뒤 이 디렉터리를 함께 복사한다. SQLite만 복사하면 연결된 보고서와 시안 파일이 빠진다.
+미등록 프로젝트와 legacy 모드에서는 워크스페이스마다 `.blue-harness/runtime/`에 실행 기록을 보관한다. 플러그인 업데이트와 작업 기록의 수명은 독립적이다. 작업 기록을 백업하거나 다른 컴퓨터로 옮길 때는 실행이 끝난 뒤 이 디렉터리를 함께 복사한다. SQLite만 복사하면 연결된 보고서와 시안 파일이 빠진다.
 
 | 자료 | 원본 위치 | 선택 이유와 조회 방법 |
 |---|---|---|
@@ -12,7 +12,7 @@
 | 작업 폴더·시안 판·임시 작업 자료 | `runtime/tasks/<실행 ID>/` | README.md에서 담당 이슈, 작업일지, 보고서와 승인 상태를 확인한다. ui/는 기존 판별 자료에 연결되고 artifacts/는 이번 작업의 캡처·로그를 보관한다. by-issue에서 저장소와 이슈 번호로 찾을 수 있다. |
 | 개인용 서비스 전체 시안·원본 연결·버전 | `runtime/design-master/` | service.pen과 atlas.js·assets/는 화면을 표시하고 index.json은 화면 ID, 변경자, 버전별 자산과 출처를 보존한다. |
 | 작업일지 | `runtime/journals/*.md` | 실행 순서, 결정, 변경과 보고서 링크를 한 문서로 읽는다. 실행 기록에서 다시 생성할 수 있다. |
-| 워크스페이스 인덱스·프로젝트 규칙·역할 라벨·스타일 가이드 | `.blue-harness/`의 JSON 및 프로젝트별 가이드 Markdown | 초기화 결과와 개발자가 편집하는 설정이다. 개인 규칙은 `runtime/personal-rules.json`에 둔다. |
+| 워크스페이스 인덱스·프로젝트 규칙·역할 라벨·스타일 가이드 | `.blue-harness/`의 JSON 및 프로젝트별 가이드 Markdown | 초기화 결과와 개발자가 편집하는 설정이다. 레거시 개인 규칙은 `runtime/personal-rules.json`에 두며 등록 프로필에서는 실행 범위 내 `personal-rules-<project-key>.json`으로 대상 프로젝트별로 분리한다. |
 | 병렬 작업 사본·워커 결과·임시 로그 | `runtime/parallel/` | 실행 중 분리된 변경을 준비하고 합류·충돌을 확인하는 데 사용한다. 최종 판정은 리뷰와 QA에 기록한다. |
 | 팀 정책·PRD·확정된 조직 공용 시안 | init으로 확인한 소유 프로젝트 원본 | 팀원이 사용하는 정책·명세는 해당 저장소의 기여 절차를 따른다. 로컬 보고서를 생성해도 원격에 게시되지 않는다. |
 
@@ -42,3 +42,62 @@
 팀 시안 검토에서 원본·제안 사본과 읽기 전용 비교 HTML은 `.blue-harness/runtime/design-proposals/<해시>/`에 둔다. SQLite에는 실행·판별 검토 상태, 의견, 시안 점검 기록과 이슈 연결을 저장한다. 사전 승인 표현 변경의 전후 비교서도 같은 화면 시안 보관소에서 이슈 번호로 조회한다. 팀이 재사용할 확인 기록은 프로젝트 설정의 화면 매핑에 명시적으로 넣어 PR로 전달한다.
 
 `design_followups`는 실행·승인판·팀 시안 파일별로 선행 요소, 내 변경, 이슈, 최근 점검과 최종 반영 근거를 보관한다. 제품 이슈의 종료나 예약 점검은 후속 기록을 삭제하지 않는다.
+
+## 사용자 홈과 등록 프로젝트
+
+공통 배포 엔진은 설치된 플러그인 폴더의 `scripts/`, `ontology/`, `agents/`, `skills/`, `workflows/`, `hooks/`에 있다. 배포 엔진의 공통 어휘와 SHACL 규칙은 `ontology/core.ttl`, `ontology/shapes.ttl`에 있다.
+
+```text
+~/.blue-harness/                      사용자 홈 (BLUE_HARNESS_HOME으로 변경)
+  README.md
+  personal/                           개인 공통 자료
+    settings/                         개인 설정 보관
+    knowledge/                        승인된 개인 RDF 지식
+    ontology/                         승인된 개인 어휘·제약
+    candidates/                       개인 후보 보관 영역
+  profiles/
+    personal/                         개인 프로젝트용 독립 프로필
+    example-company/                  회사 프로필 예시
+      profile.json
+      knowledge/                      승인된 회사 지식
+      ontology/                       승인된 회사 어휘·제약
+      candidates/                     회사 후보 보관 영역
+      projects/
+        example-shop/                 서비스 등록
+          project.json                복수 repo_id·spec_id와 원본 경로
+          knowledge/                  서비스 승인 지식
+          ontology/                   서비스 승인 어휘·제약
+          candidates/                 서비스 후보 보관 영역
+          graphs/
+            index.sqlite3             판·현재 포인터·승인·실행 검색 결과 색인
+            expected/<sha256>.ttl     승인된 Spec 기반 그래프
+            observed/<sha256>.ttl     통합 Git commit 기반 그래프
+            candidate/<sha256>.ttl    미승인 그래프·지식·온톨로지·PR 후보
+            evidence/<sha256>.json    원본 경로·위치·해시·commit·추출 방법
+      runtime/
+        example-shop/
+          <workspace-key>/            고정 워크스페이스별 실행 폴더
+            workflows.sqlite3
+            journals/
+            reports/
+            locks/
+            tasks/
+            parallel/
+            ui-reviews/
+            design-master/
+            worktrees/
+      cache/
+        example-shop/<result_id>.json  검색·검증 입력과 실제 판 및 결과
+```
+
+등록 시 만들어지는 관리 폴더에는 README를 넣는다. 폴더별 용도와 사용 예시는 [전체 폴더 구조](STRUCTURE.md)에 있다. 실행 중 세부 자료 폴더는 기존 실행기가 필요할 때 생성한다. 개념 후보는 서비스의 `graphs/candidate`에 판으로 저장하며 승인된 개인·회사·서비스의 Turtle은 해당 계층에 반영된다. 계층별 후보 Turtle은 해당 `candidates/`에도 보관된다. 승인된 계층의 `approved.json`은 승인 대상 ID와 Turtle 지문을 기록하며 조회 시 이 목록의 파일만 합성한다. 개인 `settings/execution.json`은 등록 서비스에 프로젝트 실행기 설정이 없을 때 사용하는 기본값이다.
+
+같은 project_id를 서로 다른 회사에 등록할 수 있으며 동일 Git common dir을 중복 등록할 수 없다. linked worktree는 Git common dir를 통해 탐지한다. 명시적인 `--workspace` 등록 시 서비스의 고정 실행 범위로 사용한다. 통합 ref는 저장소별로 기록된다. 등록 시 `--repo-ref api=refs/heads/release`처럼 개별 ref를 지정할 수 있다. 등록 시 지정한 ref의 실제 Git 객체가 있어야 한다. 프로필의 추가 및 등록은 기존 사용자 파일과 외부 Git·Spec 위치를 보존한다. `--spec ID=디렉터리`는 등록 경계의 MD·Markdown·HTML·HTM 파일을 재귀 발견하며 심볼릭 링크와 .git 내부를 건너뛴다. 파일별 경로와 해시를 승인판과 비교해 추가·삭제·변경을 기록한다.
+
+기존 프로젝트의 `.blue-harness.json`, `.blue-harness/rules.json`, ownership.json, workspace.json은 팀이 관리하는 원본이다. 등록된 서비스의 개인 지침과 새 실행 DB는 사용자 홈의 해당 실행 범위에 저장된다. 과거 기록은 원래 위치에서 `--profile legacy`로 조회한다. 수동 이동이 필요할 때는 실행 종료 후 DB와 연결 자료를 함께 보관한다.
+
+등록 서비스의 고정 실행 범위에서 정책 소유 프로젝트·원본·관련 문서와 이슈 대상 프로젝트를 확인한다. 단일 역할, 로컬 워크플로우의 시작·재개, Orca 인계, 이슈 조회·관계 기록·게시에서 다른 등록 프로필이나 서비스에 속한 대상을 거부한다. GitHub 이슈 저장소의 등록 소유자가 여럿인 경우에도 거부하며 Git origin과 이슈 양식에 지정된 저장소를 함께 확인한다.
+
+검증 결과는 `evaluated_code_commits`에 사용한 저장소별 커밋을 기록한다. PR 후보의 head와 나머지 저장소의 observed 커밋으로 승인된 구현·테스트 근거의 파일 지문과 인용 위치를 다시 확인한다. 유효하지 않은 근거는 `revalidation_candidates`에 남기고 해당 구현·테스트 관계를 현재 검증 그래프에서 제외한다. `shacl_conforms`는 SHACL 엔진의 결과이며 `conforms`에는 원문 근거 검증 결과도 반영한다.
+
+그래프 판의 색인과 포인터는 SQLite 트랜잭션을 사용한다. 파일 경로 및 지문은 증거이며 그래프 후보의 의미 판단은 검토 대상이다. 자동 추출 범위는 MD 제목, HTML id, Python 클래스·함수 및 Git blob의 파일 단위 근거다. 이름이 같아도 구현·테스트 관계를 자동으로 확정하지 않는다. RDF 쿼리는 로컬 읽기 전용이며 원격 SERVICE, FROM, OWL imports 및 실행형 SHACL은 지원하지 않는다.

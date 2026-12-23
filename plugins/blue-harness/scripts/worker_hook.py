@@ -10,6 +10,7 @@ import activity
 import workflow
 import workers
 import workspace
+import profiles
 
 
 def recording_root(directory, loc):
@@ -20,7 +21,7 @@ def recording_root(directory, loc):
             root = workspace.find_root(candidate)
             if root:
                 return root
-            if (candidate / workspace.STATE / "runtime/workflows.sqlite3").is_file():
+            if (workspace.runtime_dir(candidate) / "workflows.sqlite3").is_file():
                 return candidate
     return None
 
@@ -78,6 +79,8 @@ def report(event):
     if not native and not observer and name not in {"Agent", "Task", "spawn_agent"} and not name.startswith("mcp__"):
         return
     directory = Path(event["cwd"]).resolve()
+    if not os.environ.get(profiles.SCOPE_ENV):
+        profiles.pin(profiles.detect(directory), directory)
     loc = workers.location(directory)
     root = Path(observer["root"]) if observer else recording_root(directory, loc)
     if not root:

@@ -13,6 +13,7 @@ import sys
 import time
 
 import workers
+import workspace
 
 
 COORDINATOR = "@coordinator "
@@ -186,7 +187,7 @@ def document_path(runtime, run_id):
 
 
 def save_document(db, root, run_id, observed=None):
-    path = document_path(root / ".blue-harness/runtime", run_id)
+    path = document_path(workspace.runtime_dir(root), run_id)
     if path.parent.is_symlink():
         raise ValueError(f"작업일지 폴더가 심볼릭 링크입니다: {path.parent}")
     path.parent.mkdir(exist_ok=True)

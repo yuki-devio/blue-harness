@@ -48,7 +48,7 @@ def _source(root, target, tips):
     top = _git(folder, "rev-parse", "--show-toplevel").strip()
     if top:
         repo = Path(os.fsdecode(top))
-        index = workspace.state_dir(root)/"runtime/design-master/index.json"
+        index = workspace.runtime_dir(root) / "design-master/index.json"
         config = ui_policy.settings(root, repo if root in repo.parents else root)
         if index.is_file():
             links = [s for s in workspace.read_object(index).get("sources", {}).values()
@@ -161,7 +161,7 @@ def locate(root, db, run, revision, target, anchor):
 
 
 def daily(root):
-    path = workspace.state_dir(root)/"runtime/workflows.sqlite3"
+    path = workspace.runtime_dir(root) / "workflows.sqlite3"
     if path.is_file() and path.resolve() == path:
         from contextlib import closing
         with closing(sqlite3.connect(path, timeout=10)) as db:

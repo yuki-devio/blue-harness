@@ -41,7 +41,7 @@ def baseline(folder, files):
 def evidence_dir(root, run_id):
     if not isinstance(run_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9:._-]{0,159}", run_id):
         raise ValueError("화면 근거의 실행 ID를 확인하세요.")
-    folder = workspace.state_dir(Path(root).resolve()) / "runtime/visual-evidence" / run_id
+    folder = workspace.runtime_dir(Path(root).resolve()) / "visual-evidence" / run_id
     if folder != folder.resolve():
         raise ValueError("화면 근거 경로에 심볼릭 링크를 사용할 수 없습니다.")
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -174,7 +174,7 @@ def archive(root, db, run, report):
     revision = report["revision"]
     if not re.fullmatch(r"[0-9a-f]{64}", revision):
         raise ValueError("검증된 화면 근거의 SHA-256을 확인하세요.")
-    boards = workspace.state_dir(root) / "runtime/ui-reviews"
+    boards = workspace.runtime_dir(root) / "ui-reviews"
     relative = Path(ui_review.digest(run["id"].encode())) / revision / "comparison.html"
     target = ui_review.local_file(boards, relative.as_posix())
     if str(target) != report["path"] or ui_review.digest(target.read_bytes()) != revision:

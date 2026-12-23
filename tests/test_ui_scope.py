@@ -8,6 +8,7 @@ import unittest
 SCRIPTS = Path(__file__).resolve().parents[1] / "plugins/blue-harness/scripts"
 sys.path.insert(0, str(SCRIPTS))
 import ui_review
+import ui_policy
 
 
 class ReviewSurfaceScopeTest(unittest.TestCase):
@@ -99,3 +100,31 @@ class ReviewSurfaceScopeTest(unittest.TestCase):
         data["comparisons"] = [dict(service="reference")]
         with self.assertRaisesRegex(ValueError, "observation"):
             ui_review.validation(report, preview, guide, self.folder)
+
+
+class StoryboardPolicyTest(unittest.TestCase):
+    def test_html_default_and_existing_pattern_skip_are_evidence_based(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config = ui_policy.settings(root, root)
+            self.assertEqual(config["design_tool"], "html")
+            change = dict(level="visual", reason="기존 입력 컴포넌트의 간격 토큰 적용, 행동 유지",
+                          screens=["editor"], checks=["같은 화면에서 저장 및 취소 확인"],
+                          rule_id=ui_policy.EXISTING_PATTERN_RULE, files=["src/editor.tsx"])
+            result = ui_policy.classify(change, config)
+            self.assertEqual(result["level"], "visual")
+            self.assertEqual(result["approved_rule"], ui_policy.EXISTING_PATTERN_DESCRIPTION)
+            self.assertEqual(ui_policy.classify(dict(change, files=[]), config)["level"], "interaction")
+            self.assertEqual(ui_policy.classify(dict(change, level="feature"), config)["level"], "feature")
+            self.assertEqual(ui_policy.classify(dict(change, rule_id="missing"), config)["level"], "interaction")
+
+    def test_explicit_project_design_and_approval_policy_are_preserved(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            config_path = root / ".blue-harness.json"
+            config_path.write_text(json.dumps({"ui_review": {"design_tool": "pen", "preapproved_rules": {}}}))
+            policy = ui_policy.settings(root, root)
+            self.assertEqual(policy["design_tool"], "pen")
+            self.assertEqual(policy["preapproved_rules"], {})
+            config_path.write_text(json.dumps({"ui_review": {"figma_file": "https://www.figma.com/design/Ab23/Service"}}))
+            self.assertEqual(ui_policy.settings(root, root)["design_tool"], "figma")

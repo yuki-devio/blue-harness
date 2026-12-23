@@ -1,0 +1,32 @@
+@prefix bh: <urn:blue-harness:> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix dc: <http://purl.org/dc/terms/> .
+
+# Validate catalogue completeness, not unobserved product implementation.
+bh:DomainCheckShape a sh:NodeShape ; sh:targetClass bh:DomainCheck ;
+    sh:property [ sh:path bh:ruleId ; sh:minCount 1 ; sh:maxCount 1 ] ;
+    sh:property [ sh:path bh:appliesTo ; sh:minCount 1 ] ;
+    sh:property [ sh:path bh:condition ; sh:minCount 1 ] ;
+    sh:property [ sh:path bh:check ; sh:minCount 1 ] ;
+    sh:property [ sh:path bh:case ; sh:minCount 1 ] ;
+    sh:property [ sh:path dc:source ; sh:minCount 1 ; sh:nodeKind sh:IRI ] .
+
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+bh:ConfirmedReservationShape a sh:NodeShape ; sh:targetClass bh:ConfirmedReservation ;
+    sh:property [ sh:path bh:startAt ; sh:datatype xsd:dateTime ; sh:minCount 1 ; sh:maxCount 1 ; sh:lessThan bh:endAt ] ;
+    sh:property [ sh:path bh:endAt ; sh:datatype xsd:dateTime ; sh:minCount 1 ; sh:maxCount 1 ] .
+bh:FixedCapacityAllocationShape a sh:NodeShape ; sh:targetClass bh:FixedCapacityAllocation ;
+    sh:property [ sh:path bh:allocatedCapacity ; sh:datatype xsd:decimal ; sh:minCount 1 ; sh:maxCount 1 ; sh:minInclusive 0 ; sh:lessThanOrEquals bh:allowedCapacity ] ;
+    sh:property [ sh:path bh:allowedCapacity ; sh:datatype xsd:decimal ; sh:minCount 1 ; sh:maxCount 1 ; sh:minInclusive 0 ] .
+bh:RefundAggregateShape a sh:NodeShape ; sh:targetClass bh:RefundAggregate ;
+    sh:property [ sh:path bh:refundedAmount ; sh:datatype xsd:decimal ; sh:minCount 1 ; sh:maxCount 1 ; sh:minInclusive 0 ; sh:lessThanOrEquals bh:refundableAmount ] ;
+    sh:property [ sh:path bh:refundableAmount ; sh:datatype xsd:decimal ; sh:minCount 1 ; sh:maxCount 1 ; sh:minInclusive 0 ] .
+bh:CheckoutConfirmationShape a sh:NodeShape ; sh:targetClass bh:CheckoutConfirmation ;
+    sh:property [ sh:path bh:approvedAmount ; sh:datatype xsd:decimal ; sh:minCount 1 ; sh:maxCount 1 ; sh:equals bh:chargedAmount ] ;
+    sh:property [ sh:path bh:chargedAmount ; sh:datatype xsd:decimal ; sh:minCount 1 ; sh:maxCount 1 ] ;
+    sh:property [ sh:path bh:approvedCurrency ; sh:minCount 1 ; sh:maxCount 1 ; sh:equals bh:chargedCurrency ] ;
+    sh:property [ sh:path bh:chargedCurrency ; sh:minCount 1 ; sh:maxCount 1 ] .
+bh:DoubleEntryVoucherShape a sh:NodeShape ; sh:targetClass bh:DoubleEntryVoucher ;
+    sh:property [ sh:path bh:debitTotal ; sh:datatype xsd:decimal ; sh:minCount 1 ; sh:maxCount 1 ; sh:equals bh:creditTotal ] ;
+    sh:property [ sh:path bh:creditTotal ; sh:datatype xsd:decimal ; sh:minCount 1 ; sh:maxCount 1 ] .

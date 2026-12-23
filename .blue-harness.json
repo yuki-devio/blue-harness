@@ -4,9 +4,11 @@
     "reviewer": "codex"
   },
   "ui_review": {
-    "design_tool": "figma",
+    "design_tool": "html",
     "surface_mode": "affected",
-    "preapproved_rules": {},
+    "preapproved_rules": {
+      "existing-ux-pattern": "기존 화면의 스타일 가이드·디자인 토큰·컴포넌트·UX 패턴으로 변경 범위와 결과가 명확하며 동작·상태·권한·오류·이동 흐름이 그대로인 표현 변경. 실제 원본과 같은 조건의 구현 전후 검증을 수행한다."
+    },
     "mappings": [],
     "team_delivery": "local-review"
   }

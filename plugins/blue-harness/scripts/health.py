@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 
 import inventory
+import profiles
 import workspace
 
 
@@ -32,6 +33,37 @@ def personal_paths(folder):
 
 
 def sources(root, index, folder, full):
+    record = profiles.current()
+    if record:
+        roots = {Path(repo["path"]) for repo in record["repositories"].values()}
+        checkout = profiles.pinned_checkout()
+        if checkout:
+            roots.add(checkout)
+        if not full:
+            roots = {base for base in roots if folder == base or base in folder.parents}
+        paths = set()
+        for base in roots:
+            paths.update(personal_paths(base))
+            for parent, dirs, files in os.walk(base if full else folder):
+                directory = Path(parent)
+                if not profiles.owns_path(directory):
+                    dirs[:] = []
+                    continue
+                dirs[:] = [name for name in dirs if not name.startswith(".") and name not in workspace.SKIP
+                           and not (directory / name).is_symlink()]
+                paths.update(directory / name for name in files if name.lower() in inventory.GUIDES)
+                paths.add(directory / ".claude/CLAUDE.md")
+                paths.update((directory / ".claude/rules").glob("**/*.md"))
+                if not full:
+                    dirs[:] = []
+            if not full:
+                for directory in folder.parents:
+                    if directory != base and base not in directory.parents:
+                        break
+                    paths.update(directory / name for name in ("AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md"))
+                    paths.update((directory / ".claude/rules").glob("**/*.md"))
+        return sorted(p for p in paths if p.is_file() and p.resolve() == p and
+                      (profiles.owns_path(p) or profiles.detect(p) is None))
     paths = set(personal_paths(folder))
     for p in (folder, *folder.parents):
         if p != root and root not in p.parents:

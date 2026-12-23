@@ -22,6 +22,7 @@ import harness_history
 import reports
 import monitor
 import profile_korean
+import profiles
 import workers
 import rules
 import workflow
@@ -40,6 +41,11 @@ STATES = {"ready": "준비", "started": "진행 중", "running": "진행 중", "
 
 def esc(text):
     return html.escape(str(text), quote=True)
+
+
+def display_path(root, path):
+    path = Path(path)
+    return path.relative_to(root) if root in path.parents or path == root else path
 
 
 def href(path, run_id):
@@ -103,7 +109,10 @@ def profile_rows(root):
     if path.is_symlink() or not path.is_file():
         return []
     stat = path.stat()
-    return load_profile(path, (stat.st_ino, stat.st_mtime_ns, stat.st_size))
+    rows = load_profile(path, (stat.st_ino, stat.st_mtime_ns, stat.st_size))
+    if profiles.current():
+        rows = [row for row in rows if profiles.owns_path(root / row["path"])]
+    return rows
 
 
 CATALOG_GROUPS = {"agents": "에이전트", "skills": "스킬", "workflows": "워크플로우", "hooks": "훅", "scripts": "스크립트"}
@@ -444,7 +453,7 @@ def workspace_rows(root, db, runtime, history):
         if issue and not issue[0] and task["repo"]:
             issue = (task["repo"].casefold(), issue[1])
         rows.append(dict(issue=issue, id=task["id"], task=task["title"], source="로컬 하네스", external=True,
-                         state=task["status"], flow=task["stage"], project=Path(task["path"]).relative_to(root),
+                         state=task["status"], flow=task["stage"], project=display_path(root, task["path"]),
                          time=harness_history.timestamp(task["updated"])))
     return sorted(rows, key=lambda r: r["time"], reverse=True)
 
@@ -856,15 +865,19 @@ def design_guides(root):
     projects = workspace.read_object(index)["projects"] if index.exists() else []
     rows = []
     for project in projects:
+        if profiles.current() and not profiles.owns_path(root / project["path"]):
+            continue
         folder = style_guide.directory(root, project["path"])
         if not (folder / "guide.md").is_file():
             continue
         files = []
         for name, label in (("guide.md", "개발자 규칙"), ("project.md", "프로젝트 설계 기준"), ("reference.md", "원본·공통 지침")):
             if (folder / name).exists():
-                path = workspace.local_path(root, str((folder / name).relative_to(root)))
+                path = folder / name
+                if path.is_symlink() or path.resolve() != path or not path.is_file():
+                    continue
                 files.append(f"<details><summary>{label}</summary><pre>{esc(path.read_text(encoding='utf-8'))}</pre></details>")
-        rows.append([esc(project["path"]), "".join(files), esc((folder / "guide.md").relative_to(root))])
+        rows.append([esc(project["path"]), "".join(files), esc(display_path(root, folder / "guide.md"))])
     body = heading("스타일 가이드") + table(["프로젝트", "규칙과 근거", "개발자 편집 경로"], rows,
                                          "init에서 화면 프로젝트를 분석하면 여기에 가이드가 표시됩니다.")
     return page(root, "스타일 가이드", body, "/style-guides")
@@ -936,7 +949,7 @@ def detail(root, run_id, run, events, documents=()):
             f'<p class="meta">{esc(info["source"])} · {esc(run_id)} · {esc(info["time"])}</p></div>{tag(info["state"])}</div>'
             f'<div class="actions"><a class="button" href="{esc(href("/run", run_id))}">새로고침</a>'
             f'<a class="button primary" href="{esc(href("/journal", run_id))}">Markdown 다운로드</a></div>')
-    folder = task_folders.directory(root / ".blue-harness/runtime", run_id)
+    folder = task_folders.directory(workspace.runtime_dir(root), run_id)
     if (folder / "README.md").is_file():
         body += f'<section class="panel"><h2>로컬 작업 폴더</h2><p><code>{esc(folder)}</code></p></section>'
     if documents:
@@ -1060,7 +1073,7 @@ def agents(root, db, history, query, number):
 def mcp_view(root, db, history, query, number):
     body = heading("MCP 연결")
     clients = [[tag("connected" if r["connected"] else "offline"), esc(r["client"]),
-                esc(Path(r["path"]).relative_to(root)), esc(harness_history.timestamp(r["seen"])),
+                esc(display_path(root, r["path"])), esc(harness_history.timestamp(r["seen"])),
                 esc(harness_history.timestamp(r["last_call"]) or "—")] for r in history.clients()]
     body += '<h2>하네스 클라이언트 <em>45초 이내 생존 신호 기준</em></h2><section class="panel">'
     body += table(["연결 상태", "클라이언트", "프로젝트", "최근 신호", "최근 호출"], clients,
@@ -1091,7 +1104,7 @@ def harness_task(root, history, key, number):
     title = task_title(task["title"])
     body = heading(title) + request_section(task["title"], title) + '<section class="panel">' + table(
         ["작업 ID", "상태", "단계", "실행기", "프로젝트", "최근 변경"],
-        [[esc(key), tag(task["status"]), esc(task["stage"]), esc(task["engine"]), esc(Path(task["path"]).relative_to(root)),
+        [[esc(key), tag(task["status"]), esc(task["stage"]), esc(task["engine"]), esc(display_path(root, task["path"])),
           esc(harness_history.timestamp(task["updated"]))]], "") + "</section>"
     offset = (number - 1) * PAGE_SIZE
     agents = history.agents("", offset, PAGE_SIZE + 1, key)
@@ -1161,7 +1174,7 @@ def sources_view(root, db, history, error):
         local_status = "읽기 전용"
     records = [
         ["Blue Harness", "읽기 전용" if db else "DB 없음",
-         esc(workspace.state_dir(root) / "runtime/workflows.sqlite3"), "이 워크스페이스의 Run · 워커 이벤트"],
+         esc(workspace.runtime_dir(root) / "workflows.sqlite3"), "이 워크스페이스의 Run · 워커 이벤트"],
         ["로컬 하네스", local_status, esc(local), "현재 폴더와 하위 등록 프로젝트의 작업 · 에이전트 · MCP"],
     ]
     body = heading("데이터 원본") + '<section class="panel">' + table(
@@ -1174,7 +1187,7 @@ def sources_view(root, db, history, error):
 
 
 def handler(root):
-    runtime = workspace.state_dir(root) / "runtime"
+    runtime = workspace.runtime_dir(root)
     dbpath = runtime / "workflows.sqlite3"
 
     class Handler(BaseHTTPRequestHandler):

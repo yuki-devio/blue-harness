@@ -6,6 +6,8 @@ from pathlib import Path
 import sqlite3
 import time
 
+import profiles
+
 
 def database_path():
     return Path(os.environ.get("HARNESS_HOME") or Path.home() / ".local/state/ai-dev-kit").expanduser().absolute() / "harness.sqlite"
@@ -30,13 +32,39 @@ class History:
     def __init__(self, db, root):
         self.db = db
         self.tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")} if db else set()
-        self.params = {"root": str(root), "prefix": str(root).rstrip("/") + "/"}
+        record = profiles.current()
+        self.params = {}
+        if record and "projects" in self.tables:
+            scope = (record["profile_id"], record["project_id"])
+            owners = {
+                Path(repo["path"]): (project["profile_id"], project["project_id"])
+                for profile in profiles.profiles()
+                for project in profiles.projects(profile["profile_id"])
+                for repo in project["repositories"].values()
+            }
+            common_dirs = {repo["common_dir"] for repo in record["repositories"].values()}
+            for row in db.execute("SELECT id,path FROM projects"):
+                path = Path(row[1]).resolve()
+                try:
+                    _, common = profiles.repository(path)
+                except (ValueError, OSError):
+                    # Historical paths can no longer exist. Use the most specific registered boundary.
+                    ancestor = next((p for p in (path, *path.parents) if p in owners), None)
+                    belongs = owners.get(ancestor) == scope
+                else:
+                    belongs = str(common) in common_dirs
+                if belongs:
+                    self.params[f"id{len(self.params)}"] = row[0]
+            self.scope = "id IN (" + ",".join(":" + key for key in self.params) + ")" if self.params else "0"
+        else:
+            location = str(root)
+            self.params = {"root": location, "prefix": location.rstrip("/") + "/"}
+            self.scope = "(path=:root OR substr(path,1,length(:prefix))=:prefix)"
 
     def select(self, required, query, **values):
         if not {"projects", *required} <= self.tables:
             return []
-        scope = """WITH scoped AS (SELECT id,path FROM projects WHERE path=:root
-                   OR substr(path,1,length(:prefix))=:prefix) """
+        scope = "WITH scoped AS (SELECT id,path FROM projects WHERE " + self.scope + ") "
         return self.db.execute(scope + query, {**self.params, **values}).fetchall()
 
     def tasks(self, key=None):

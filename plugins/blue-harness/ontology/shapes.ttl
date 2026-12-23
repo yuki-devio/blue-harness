@@ -1,0 +1,20 @@
+@prefix bh: <urn:blue-harness:> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+bh:FeatureShape a sh:NodeShape ;
+    sh:targetClass bh:Feature ;
+    sh:property [ sh:path bh:implementedBy ; sh:minCount 1 ; sh:class bh:Implementation ; sh:message "Feature needs implementation evidence." ] ;
+    sh:property [ sh:path bh:testedBy ; sh:minCount 1 ; sh:class bh:Test ; sh:message "Feature needs test evidence." ] ;
+    sh:property [ sh:path bh:hasEvidence ; sh:minCount 1 ] .
+bh:PolicyShape a sh:NodeShape ; sh:targetClass bh:Policy ;
+    sh:property [ sh:path bh:hasEvidence ; sh:minCount 1 ] .
+bh:EvidenceShape a sh:NodeShape ; sh:targetClass bh:Evidence ;
+    sh:property [ sh:path bh:source_id ; sh:minCount 1 ] ;
+    sh:property [ sh:path bh:path ; sh:minCount 1 ] ;
+    sh:property [ sh:path bh:locator ; sh:minCount 1 ] ;
+    sh:property [ sh:path bh:sha256 ; sh:minCount 1 ; sh:pattern "^[0-9a-f]{64}$" ] ;
+    sh:property [ sh:path bh:revision ; sh:minCount 1 ] ;
+    sh:property [ sh:path bh:method ; sh:minCount 1 ] .
+bh:ImplementationShape a sh:NodeShape ; sh:targetClass bh:Implementation ;
+    sh:property [ sh:path bh:hasEvidence ; sh:minCount 1 ; sh:class bh:Evidence ] .
+bh:TestShape a sh:NodeShape ; sh:targetClass bh:Test ;
+    sh:property [ sh:path bh:hasEvidence ; sh:minCount 1 ; sh:class bh:Evidence ] .

@@ -19,6 +19,7 @@ import pull_requests
 
 import rules
 import workspace
+import profiles
 import workflow
 import workers
 
@@ -42,7 +43,7 @@ def project_root(catalog_root=None):
 
 def settings(root):
     path = root / ".blue-harness.json"
-    config = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    config = json.loads(path.read_text(encoding="utf-8")) if path.exists() else profiles.personal_settings()
     if not isinstance(config, dict) or config.keys() - {"primary", "agents", "ui_review"}:
         raise ValueError(f"{path}: primary, agents, ui_review를 설정할 수 있습니다.")
     primary = config.get("primary", "claude")
@@ -106,7 +107,7 @@ def register_codex(root):
     print(f"{directory} 에이전트 {len(ROLES)}개 확인, 신규 {len(pending)}개, 기본 지침 갱신 {len(upgrades)}개")
 
 
-def run_role(runtime, role, task, root, context="", skill=None, observer=None):
+def run_role(runtime, role, task, root, context="", skill=None, observer=None, findings=None):
     if os.environ.get("BLUE_HARNESS_CHILD") == "1":
         raise ValueError("위임받은 에이전트는 현재 단계를 직접 수행하세요.")
     _, instructions = role_definition(role)
@@ -120,15 +121,27 @@ def run_role(runtime, role, task, root, context="", skill=None, observer=None):
     project_rules = rules.resolve(root, role, skill)
     if project_rules:
         prompt += "\n" + rules.prompt(project_rules) + "\nproject_rules=" + json.dumps(project_rules, ensure_ascii=False)
-    if not project_rules.get("required_fields"):
+    required = project_rules.get("required_fields")
+    if not required and findings is None:
         return run_cli(runtime, root, prompt, writable=writable, observer=observer)
     prompt += "\nJSON 객체 하나로 status, summary, report를 반환한다. 상태는 ok, blocked, decision, rework 또는 already_implemented 중 하나다."
     response = run_cli(runtime, root, prompt, writable=writable, capture=True, observer=observer)
+    output = response.stdout.decode("utf-8")
+    if not required:
+        print(output, end="")
     if response.returncode:
         return response.returncode if response.returncode >= 0 else 128 - response.returncode
-    result = workflow.read_result(response.stdout.decode("utf-8"))
+    try:
+        result = workflow.read_result(output)
+    except ValueError:
+        if required:
+            raise
+        return 0
     rules.check(project_rules, result)
-    workflow.emit(result)
+    if findings is not None:
+        findings.update(result)
+    if required:
+        workflow.emit(result)
     return 0
 
 
@@ -187,6 +200,8 @@ def run_cli(runtime, root, prompt, writable, capture=False, observer=None, cance
 
 def main():
     parser = argparse.ArgumentParser(description="Blue Harness 실행기 선택")
+    parser.add_argument("--profile", help="Company profile or legacy")
+    parser.add_argument("--project-id", help="Registered project ID")
     commands = parser.add_subparsers(dest="action", required=True)
     init = commands.add_parser("init", help="지정 폴더 아래의 프로젝트와 정책 문서 후보 분석")
     init.add_argument("folder", nargs="?", default=".")
@@ -211,11 +226,34 @@ def main():
     dashboard_cli = commands.add_parser("dashboard", help="이 워크스페이스의 로컬 실행 기록 대시보드")
     dashboard_cli.add_argument("--workspace", help="실행 기록을 저장한 워크스페이스 경로")
     dashboard_cli.add_argument("--port", type=int, default=8765, help="로컬 포트 (기본 8765, 0이면 자동 선택)")
+    profiles.arguments(commands)
+    import graph_knowledge
+    graph_knowledge.arguments(commands)
     pull_requests.arguments(commands)
     rules.arguments(commands)
     workflow.arguments(commands)
     commands.add_parser("register-codex", help="이 프로젝트에 Codex 네이티브 역할 등록")
     args = parser.parse_args()
+    if args.action in {"profile", "project"}:
+        workflow.emit(profiles.command(args))
+        return 0
+    if args.action == "graph":
+        profiles.pin(profiles.get_project(args.profile, args.project_id), Path.cwd())
+        workflow.emit(graph_knowledge.command(args))
+        return 0
+    if args.profile or args.project_id or not os.environ.get(profiles.SCOPE_ENV):
+        location = Path.cwd()
+        if getattr(args, "workspace", None):
+            location = Path(args.workspace).resolve()
+        elif args.action == "init":
+            location = Path(args.folder).resolve()
+        if getattr(args, "project", None):
+            location = (workspace.find_root(location) or location) / args.project
+        scope = profiles.select(location, args.profile, args.project_id)
+        if scope is None and location != Path.cwd() and not args.profile:
+            scope = profiles.select(Path.cwd())
+        checkout_location = Path.cwd() if getattr(args, "workspace", None) and not getattr(args, "project", None) else None
+        profiles.pin(scope, location, checkout_location)
     if args.action == "init":
         directory = Path(args.folder).resolve(strict=True)
         if not directory.is_dir():
@@ -234,7 +272,7 @@ def main():
                 raise ValueError("분석 결과 ownership.json이 없습니다. 실행기의 쓰기 권한과 출력을 확인하세요.")
         index = workspace.initialize(directory, github=args.github or not args.scan_only)
         inspected = health.inspect(directory, index, directory, full=True)
-        if inspected[1] or (workspace.state_dir(directory) / "runtime/workflows.sqlite3").is_file():
+        if inspected[1] or (workspace.runtime_dir(directory) / "workflows.sqlite3").is_file():
             with closing(workflow.database(directory)) as db:
                 notice = health.notice(health.check(db, directory, directory, full=True, inspected=inspected))
             if notice:
@@ -243,6 +281,9 @@ def main():
         print(json.dumps(index, ensure_ascii=False, indent=2))
         return 0
     catalog_root = workspace.find_root(Path.cwd())
+    pinned = profiles.pinned_workspace()
+    if pinned and (pinned / workspace.STATE / workspace.INDEX).is_file():
+        catalog_root = pinned
     if args.action == "dashboard":
         import dashboard
         if args.workspace:
@@ -261,7 +302,9 @@ def main():
     if getattr(args, "workspace", None):
         catalog_root = Path(args.workspace).resolve(strict=True)
         if not (workspace.state_dir(catalog_root) / workspace.INDEX).is_file():
-            raise ValueError("--workspace에는 init을 실행한 상위 폴더를 지정하세요.")
+            if pinned != catalog_root:
+                raise ValueError("--workspace에는 init을 실행한 상위 폴더를 지정하세요.")
+            catalog_root = None
     if args.action == "policy-target":
         print(json.dumps(workspace.target(catalog_root, args.topic), ensure_ascii=False))
         return 0
@@ -281,15 +324,16 @@ def main():
         root = workspace.owner_of(Path.cwd(), boundaries) or project_root(catalog_root)
     elif args.action == "workflow" and args.operation == "brief":
         try:
-            root = project_root()
+            root = project_root(pinned)
         except ValueError:
             root = Path.cwd()
     else:
-        root = project_root(catalog_root)
+        root = project_root(catalog_root or pinned)
     if args.action in {"rules", "run", "resolve", "pr"} and args.project:
         root = workspace.local_path(catalog_root or root, args.project, directory=True)
+    profiles.check_target(root)
     if args.action == "pr":
-        pull_requests.command(args, root, catalog_root or root)
+        pull_requests.command(args, root, catalog_root or pinned or root)
         return 0
     if args.action == "rules":
         if args.operation == "validate":
@@ -304,7 +348,8 @@ def main():
             workflow.emit(rules.resolve(root, args.role, args.skill))
         return 0
     if args.action == "workflow":
-        return workflow.command(args, catalog_root or root, root, run_cli, settings)
+        execution_root = catalog_root or pinned or root
+        return workflow.command(args, execution_root, root, run_cli, settings)
     if args.action == "register-codex":
         register_codex(root)
         return 0
@@ -336,7 +381,7 @@ def main():
         request = argparse.Namespace(operation="start", name="ui-review", task=task, host=args.host,
                                      ui_runtime=runtime, project=None, topic=None, worktree=False, qa_resource=None,
                                      issue_url=None, issue_project=None, publish_issue=False)
-        return workflow.command(request, catalog_root or root, root, run_cli, settings)
+        return workflow.command(request, catalog_root or pinned or root, root, run_cli, settings)
     context = ""
     if args.role == "policy":
         if not args.topic:
@@ -352,19 +397,22 @@ def main():
     elif catalog_root:
         context = f"프로젝트 목록과 역할: {catalog_root / workspace.STATE / workspace.INDEX}\n"
     workflow.check_local_worker()
-    db = workflow.database(catalog_root or root)
+    db = workflow.database(catalog_root or pinned or root)
     run_id = "role:" + uuid4().hex[:12]
     worker = dict(kind="cli", worker=run_id, role=args.role, skill=args.skill, runtime=runtime)
-    observer = dict(root=str(catalog_root or root), run=run_id, source="run", worker=worker)
+    observer = dict(root=str(catalog_root or pinned or root), run=run_id, source="run", worker=worker)
     try:
         if args.role == "harness-auditor":
-            health.check(db, catalog_root or root, root, full=True)
+            health.check(db, catalog_root or pinned or root, root, full=True)
             context += "\n점검 결과 · " + json.dumps(health.report(db), ensure_ascii=False)
         else:
-            notice = health.notice(health.check(db, catalog_root or root, root))
+            notice = health.notice(health.check(db, catalog_root or pinned or root, root))
             if notice:
                 print(notice, file=sys.stderr)
-        memory = knowledge.context(db, root.relative_to(catalog_root or root).as_posix(), args.role, task)
+        graph_context = graph_knowledge.context(task, run_id) if args.role != "pr-reviewer" else None
+        if graph_context:
+            context += "\ngraph_context=" + json.dumps(graph_context, ensure_ascii=False)
+        memory = knowledge.context(db, root.relative_to(catalog_root or pinned or root).as_posix(), args.role, task)
         if memory:
             context += "\n프로젝트 회고 · " + json.dumps(memory, ensure_ascii=False)
         activity.external_event(db, run_id, "run", workers.message(worker, "호출", task, location=workers.location(root), explain=True), sys.stderr)
@@ -374,10 +422,19 @@ def main():
                 context += ("\n" + knowledge.PROMPT + "\n단일 역할 실행에서 기록할 교훈이나 실제 검사 결과가 있으면 "
                             + str(output) + "에 antipatterns, lesson_checks를 포함한 JSON 객체를 저장한다. "
                             "실행기에서 쓸 수 없으면 결과 본문에 포함해 조정자에게 전달한다.")
-                code = run_role(runtime, args.role, task, root, context, args.skill, observer)
+                if graph_context and args.role in graph_knowledge.ANALYSIS_ROLES:
+                    context += "\n" + graph_knowledge.ANALYSIS_PROMPT + "\n같은 결과 파일에 graph_candidate를 포함한다."
+                findings = {}
+                capture = findings if graph_context and args.role in graph_knowledge.ANALYSIS_ROLES else None
+                code = run_role(runtime, args.role, task, root, context, args.skill, observer, capture)
                 if output.is_file() and output.resolve() == output:
-                    findings = workspace.read_object(output)
-                    project = root.relative_to(catalog_root or root).as_posix()
+                    findings.update(workspace.read_object(output))
+                if findings:
+                    analysis = graph_knowledge.record_analysis(findings, run_id, args.role)
+                    if analysis:
+                        activity.external_event(db, run_id, "run", workers.message(
+                            worker, "지식 후보", json.dumps(analysis, ensure_ascii=False)), sys.stderr)
+                    project = root.relative_to(catalog_root or pinned or root).as_posix()
                     with db:
                         knowledge.record_checks(db, run_id, run_id, args.role, memory, findings)
                         knowledge.save(db, project, run_id, run_id, knowledge.proposals(findings.get("antipatterns")), args.role)

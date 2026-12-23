@@ -111,6 +111,9 @@ PR 전용 리뷰는 코드 작성자가 영향을 이해할 수 있게 사유와
 | --- | --- |
 | [SessionStart 훅](plugins/blue-harness/hooks/hooks.json) | 새 세션이 시작될 때 플러그인의 공통 개발 규칙을 세션에 전달한다. |
 | [blue.py](plugins/blue-harness/scripts/blue.py) | CLI 진입점으로 초기화·실행기 선택·단일 역할 실행·Codex 역할 등록·워크플로우 명령을 받는다. |
+| [profiles.py](plugins/blue-harness/scripts/profiles.py) | 사용자 홈, 개인 영역, 회사 프로필, 서비스·복수 저장소·Spec 등록과 고정 실행 범위를 관리한다. |
+| [graph_knowledge.py](plugins/blue-harness/scripts/graph_knowledge.py) | 선택적 RDF 엔진, 근거 추출, 후보·승인·통합 판, SPARQL·SHACL 및 고정 검색 결과를 관리한다. |
+| [ontology/](plugins/blue-harness/ontology/README.md) | 공통 OWL 어휘, SHACL 규칙, 의존성 및 실행 예제를 제공한다. |
 | [workspace.py](plugins/blue-harness/scripts/workspace.py) | 폴더를 분석해 프로젝트 목록을 만들고 정책 키를 소유 프로젝트·원본 파일·항목 위치로 변환한다. |
 | [rules.py](plugins/blue-harness/scripts/rules.py) | 프로젝트 지침과 양식을 저장·조회하고 단계에 맞게 조합해 완료 보고서의 필수 항목을 검사한다. |
 | [issues.py](plugins/blue-harness/scripts/issues.py) | 프로젝트 양식 적용, GitHub 게시, 재시도 시 기존 번호·URL 복구를 담당한다. |
@@ -174,3 +177,9 @@ PR 전용 리뷰는 코드 작성자가 영향을 이해할 수 있게 사유와
 | `work_scope.py` · `parallel_work.py` | 이슈별 담당 범위를 확인하고 독립적인 역할을 별도 사본에 배정해 합류한다. |
 
 팀 시안 관리에서 `ui-source`는 작업 폴더가 팀 코드의 화면 변경을 포함하는지 확인한다. `design-audit`는 Git 변경의 시안 반영 여부를 점검한다. `design-inbox`는 보류·검토 대기 상태를 조회하고 `design-review`는 실제 원본과 제안 사본의 차이를 보여주고 결정을 기록한다.
+
+## 등록 프로젝트의 에이전트 인계
+
+`run`과 로컬 workflow의 담당 에이전트는 실제 요청으로 조회한 `graph_context`를 받는다. `workflow brief --task <요청> --run-id <실제 Orca Run ID>`는 같은 Run에서 결과를 고정하고 `profile_scope`를 반환한다. `announce`에는 같은 Run ID와 실제 요청을 사용한다. 분석 역할은 discovery의 등록 원본 목록과 구조 추출 후보를 확인하고, 직접 읽은 원문 근거로 graph_candidate를 결과에 포함할 수 있다. 로컬 조정자 및 Orca announce의 결과 파일 처리에서 근거를 확인해 프로젝트 후보로 저장하고 graph_analysis 판정을 인계한다. 리뷰와 QA는 결과의 revisions, result_id, evidence 및 validation을 확인하고 `graph result`로 원문 결과를 조회한다. `unavailable` 또는 `incomplete`이면 원본을 직접 확인하고 부족한 근거를 결과에 적는다.
+
+PR 검증은 로컬에 존재하는 base/head Git 객체 및 후보 그래프를 사용한다. PR 공개 본문은 기존 리뷰 형식을 유지하며 그래프 조회 경로는 로컬에 기록된다. 통합된 커밋 관찰과 Spec 승인 절차는 [예시](plugins/blue-harness/ontology/EXAMPLE.md)를 참조한다.

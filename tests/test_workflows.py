@@ -154,7 +154,10 @@ class WorkflowTest(unittest.TestCase):
         notify.chmod(0o755)
         self.env = {**os.environ, "PATH": str(base) + os.pathsep + os.environ["PATH"],
                     "GH_ISSUE_FIXTURE": '{"labels":[],"assignees":[]}', "TRACE": str(self.trace), "RESPONSES": str(self.queue), "NOTICES": str(self.notices)}
-        self.env.pop("BLUE_HARNESS_CHILD", None)
+        # Test hooks and workflow commands must write only to the fixture, even inside a real worker.
+        for key in ("BLUE_HARNESS_CHILD", "BLUE_HARNESS_OBSERVER", "BLUE_HARNESS_SCOPE"):
+            self.env.pop(key, None)
+        self.env["BLUE_HARNESS_HOME"] = str(base / "profile-home")
         subprocess.run([sys.executable, str(CLI), "init", "--scan-only", str(self.root)], cwd=self.app,
                        env=self.env, check=True, stdout=subprocess.DEVNULL)
         (self.root / ".blue-harness/ownership.json").write_text(json.dumps(
@@ -495,7 +498,7 @@ print(json.dumps(dict(status='ok',summary='done',route='implementation',flags=di
             self.assertIn("--approve", blocked.stderr)
             self.assertEqual(self.trace.read_text(), before)
             self.assertTrue(json.loads(self.call("status", key).stdout)["resume_requires_approval"])
-        self.responses(answer(), answer(evidence=["tests passed"]))
+        self.responses(answer(), answer(), answer(evidence=["tests passed"]))
         resumed = json.loads(self.call("resume", key, "--approve", "--answer", "재리뷰 승인").stdout)
         self.assertEqual(resumed["state"], "completed")
         history = json.loads(self.call("status", key).stdout)["history"]
@@ -966,6 +969,31 @@ print(json.dumps(dict(obj,id=identifier,created_at='2026-12-08T10:00:00Z')))
         self.responses(answer(flags=flags, ui_change=change), answer("blocked", summary="원본 캡처 대기"))
         state = json.loads(self.call("start", "implementation", "--project", "app", "--task", "버튼 검토").stdout)
         self.assertEqual((state["current"]["step"], state["ui_change"]["level"]), ("ui-preview", "interaction"))
+
+    def test_existing_ux_pattern_uses_default_storyboard_skip_and_requires_qa(self):
+        (self.app / "view.html").write_text("<button>닫기</button>")
+        change = dict(level="visual", reason="기존 버튼 스타일 토큰 적용, 화면 이동 그대로",
+                      screens=["reader"], checks=["닫기 동작"], files=["view.html"], rule_id="existing-ux-pattern")
+        flags = dict(implementation_plan=False, implementation_design=False, ui_review=True)
+        self.responses(answer(flags=flags, ui_change=change), answer(), answer(), answer(evidence=["QA 완료"]))
+        state = json.loads(self.call("start", "implementation", "--project", "app", "--task", "기존 버튼 간격 수정").stdout)
+        self.assertEqual((state["state"], state["current"]["step"]), ("waiting", "qa"))
+        self.assertIn("visual-evidence.json", state["reason"])
+        self.assertFalse(any("격리된 복사본" in json.loads(line)[2]["step"]
+                             for line in self.trace.read_text().splitlines()))
+
+    def test_approved_rework_limit_returns_to_implementation(self):
+        self.responses(answer(), *[item for _ in range(4) for item in (answer(), answer("rework", summary="수정 필요"))])
+        waiting = json.loads(self.call("start", "implementation", "--project", "app", "--task", "재작업 한도").stdout)
+        self.assertEqual(waiting["state"], "waiting")
+        self.assertTrue(waiting["approval"])
+        self.call("question-shown", waiting["id"], "--request-id", waiting["request_id"])
+        self.responses(answer(), answer(), answer(evidence=["QA 완료"]))
+        finished = json.loads(self.call("resume", waiting["id"], "--request-id", waiting["request_id"],
+                                       "--approve", "--answer", "수정 재개").stdout)
+        self.assertEqual(finished["state"], "completed")
+        steps = [json.loads(line)[2]["step"] for line in self.trace.read_text().splitlines()]
+        self.assertIn("확정된 작업만 구현", steps[-3])
 
     def test_approval_visible_only_after_delivery(self):
         self.responses(answer("decision", question="누가 수정합니까?", options=["대표", "모두"]))

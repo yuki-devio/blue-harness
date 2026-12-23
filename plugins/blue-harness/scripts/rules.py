@@ -1,11 +1,13 @@
 """프로젝트 지침과 결과 양식을 역할·스킬·단계별로 적용한다."""
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
 import tempfile
 
 import workspace
+import profiles
 
 SCOPES = ("workflows", "roles", "skills", "steps")
 RULE_KEYS = {"instructions", "instruction_files", "template", "template_file", "required_fields"}
@@ -24,7 +26,15 @@ def markdown_definition(path):
 
 def rule_path(project, personal):
     base = workspace.state_dir(project)
-    path = base / "runtime" / "personal-rules.json" if personal else base / "rules.json"
+    if personal:
+        filename = "personal-rules.json"
+        if profiles.current():
+            # Runtime is shared by the service; rule references are relative to the target project.
+            key = hashlib.sha256(os.fsencode(project.resolve())).hexdigest()[:24]
+            filename = f"personal-rules-{key}.json"
+        path = workspace.runtime_dir(project) / filename
+    else:
+        path = base / "rules.json"
     if path.resolve() != path:
         raise ValueError(f"지침 경로가 심볼릭 링크입니다: {path}")
     return path

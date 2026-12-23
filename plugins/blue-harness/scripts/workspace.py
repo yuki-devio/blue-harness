@@ -33,6 +33,14 @@ def state_dir(root):
     return directory
 
 
+def runtime_dir(root):
+    import profiles
+    scope = profiles.current()
+    if scope:
+        return profiles.runtime_path(scope)
+    return state_dir(root) / "runtime"
+
+
 def prepare_local_state(root):
     directory = state_dir(root)
     directory.mkdir(exist_ok=True)
@@ -335,7 +343,7 @@ def initialize(root, github=False):
     excluded = {root / path for path in index["linked_worktrees"]}
     for project in index["projects"]:
         style_guide.generate(root, project, boundaries, excluded)
-    if (directory / "runtime/design-master").is_dir() or any(p.get("style_guide") for p in index["projects"]):
+    if (runtime_dir(root) / "design-master").is_dir() or any(p.get("style_guide") for p in index["projects"]):
         import design_master
         import design_schedule
         with design_master.locked(root) as (_, master_index):
@@ -378,4 +386,12 @@ def target(root, topic):
                       (c["title"] + " " + c["source"]).casefold()]
         raise ValueError(f"확인된 정책 소유자가 없습니다: {topic}. init에서 원본을 확인하세요. "
                          f"관련 후보: {', '.join(candidates) or '없음'}")
-    return policy_entry(root, index, policies[topic])
+    entry = policy_entry(root, index, policies[topic])
+    import profiles
+    if profiles.current():
+        profiles.check_target(Path(entry["project"]))
+        profiles.check_target(Path(entry["source"]))
+        for paths in entry["related"].values():
+            for path in paths:
+                profiles.check_target(local_path(root, path))
+    return entry

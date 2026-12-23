@@ -7,6 +7,7 @@ import re
 import tempfile
 
 import workspace
+import profiles
 
 BASELINE = Path(__file__).resolve().parents[1] / "references/design-baseline.md"
 DESIGN = re.compile(r"design[-_ ]?(?:system|token|guide)|style[-_ ]?guide|(?:^|[ /_-])ux(?:$|[ /_.-])|디자인|스타일|typography|팔레트", re.I)
@@ -26,7 +27,7 @@ CUSTOM = """# 개발자가 조정하는 스타일 가이드
 
 def directory(root, project):
     key = hashlib.sha256(project.encode()).hexdigest()[:16]
-    target = workspace.state_dir(root) / "runtime/design-guides" / key
+    target = workspace.runtime_dir(root) / "design-guides" / key
     if target.resolve() != target:
         raise ValueError("스타일 가이드 경로를 확인하세요.")
     return target
@@ -61,16 +62,21 @@ def project_boundaries(root, projects, configured):
 def generate(root, project, boundaries, excluded, force=False):
     key = project["path"]
     owner = root / key
+    if not profiles.owns_path(owner):
+        return
     sources = {}
     for label, doc in project.get("documents", {}).items():
         if DESIGN.search(label + " " + doc["usage"]):
             for name in doc["examples"]:
-                sources[workspace.local_path(root, name)] = 0
+                path = workspace.local_path(root, name)
+                if profiles.owns_path(path):
+                    sources[path] = 0
     for relative in (".claude/docs", ".agents/docs"):
         docs = owner / relative
         if docs.is_dir() and docs.resolve() == docs:
             for candidate in docs.iterdir():
-                if candidate.is_file() and not candidate.is_symlink() and material(candidate) == 0:
+                if (candidate.is_file() and not candidate.is_symlink() and material(candidate) == 0
+                        and profiles.owns_path(candidate)):
                     sources[candidate] = 0
     for name, dirs, files in os.walk(owner):
         folder = Path(name)
@@ -79,7 +85,8 @@ def generate(root, project, boundaries, excluded, force=False):
         for filename in files:
             path = folder / filename
             rank = material(path)
-            if rank is not None and not path.is_symlink() and path.is_file() and not filename.endswith(".min.css"):
+            if (rank is not None and not path.is_symlink() and path.is_file()
+                    and not filename.endswith(".min.css") and profiles.owns_path(path)):
                 sources.setdefault(path, rank)
     if not (force or sources or set(project.get("roles", [])) & {"frontend", "app"}):
         return
@@ -125,10 +132,13 @@ def generate(root, project, boundaries, excluded, force=False):
             stream.write(CUSTOM)
     except FileExistsError:
         pass
-    project["style_guide"] = str(custom.relative_to(root))
+    project["style_guide"] = str(custom if profiles.current() else custom.relative_to(root))
 
 
 def context(root, owner):
+    profiles.check_target(owner)
+    if not profiles.owns_path(owner):
+        raise ValueError("Style guide owner is outside the registered project.")
     key = owner.relative_to(root).as_posix()
     folder = directory(root, key)
     if not (folder / "reference.md").is_file():
@@ -139,7 +149,7 @@ def context(root, owner):
                  {root / p for p in index.get("linked_worktrees", [])}, force=True)
     result = {}
     for name in ("reference.md", "guide.md"):
-        path = workspace.local_path(root, str((folder / name).relative_to(root)))
+        path = workspace.local_path(folder, name)
         result[name] = path.read_text(encoding="utf-8")
     # Generated references in existing workspaces can embed an older plugin baseline.
     baseline = BASELINE.read_text(encoding="utf-8")
@@ -151,6 +161,6 @@ def context(root, owner):
         result["harness_baseline"] = baseline
     summary = folder / "project.md"
     if summary.exists():
-        result["project.md"] = workspace.local_path(root, str(summary.relative_to(root))).read_text(encoding="utf-8")
+        result["project.md"] = workspace.local_path(folder, "project.md").read_text(encoding="utf-8")
     revision = hashlib.sha256("\0".join(result.values()).encode()).hexdigest()
     return dict(project=key, path=str(folder / "guide.md"), revision=revision, **result)

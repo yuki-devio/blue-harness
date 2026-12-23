@@ -7,7 +7,7 @@
       "agent": "bug-analysis",
       "skill": "root-cause-analysis",
       "readonly": true,
-      "task": "결함 재현 조건, 기대 동작, 현재 결과를 확인한다. 제품 동작이 미정이면 decision으로 반환한다.",
+      "task": "결함 재현 조건, 기대 동작, 현재 결과를 확인한다. 제품 동작이 미정이면 decision으로 반환한다. 연결된 관계의 인접 정상·실패 사례를 확인해 영향 및 회귀 검증 조건으로 인계한다.",
       "observation": "defect"
     },
     {

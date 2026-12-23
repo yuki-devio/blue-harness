@@ -4,15 +4,21 @@ from pathlib import Path
 import workspace
 
 LEVELS = ("visual", "interaction", "feature", "discovery")
+EXISTING_PATTERN_RULE = "existing-ux-pattern"
+EXISTING_PATTERN_DESCRIPTION = (
+    "기존 화면의 스타일 가이드·디자인 토큰·컴포넌트·UX 패턴으로 변경 범위와 결과가 명확하며 "
+    "동작·상태·권한·오류·이동 흐름이 그대로인 표현 변경. 실제 원본과 같은 조건의 구현 전후 검증을 수행한다."
+)
 GUIDANCE = """화면 변경은 ui_change={level,reason,screens,checks,rule_id,files}로 분류한다.
-visual은 동작·권한·오류 흐름이 그대로인 표현 변경이다. 설정의 preapproved_rules에서 이번 변경을 허용하는 ID를 rule_id에 넣고 before 근거인 실제 소스 상대 경로를 files에 넣는다.
+visual은 동작·상태·권한·오류·이동 흐름이 그대로인 표현 변경이다. 기존 스타일 가이드와 UX 구조의 근거로 결과를 결정할 수 있으면 기본 existing-ux-pattern 규칙(설정에 등록된 경우)을 적용한다. reason에 확인한 가이드의 항목이나 컴포넌트 패턴과 동작이 그대로인 이유를 적고, rule_id에는 실제 preapproved_rules에 등록된 ID를, files에는 실제 변경 전 제품 상대 소스 경로를 넣는다. checks는 같은 조건의 화면·행동 확인 사례로 구성한다. 근거가 불충분하거나 새로운 UX 결정이 필요하면 interaction, feature 또는 discovery로 분류한다. 승인된 표현 변경은 구현 전에 기준을 고정하고 QA가 실제 전후를 비교하며 스토리보드 단계는 생략한다.
 interaction은 기존 화면의 행동·상태 변경, feature는 기존 패턴으로 새 화면을 추가하는 경우다.
 discovery는 정책·흐름 미정, 여러 팀이 재사용하거나 여러 이슈가 막힌 경우다. 사용자가 할 과업, 대안, 영향받는 팀을 먼저 정리한다.
 screens는 영향을 받는 안정적인 화면 ID, checks는 실제로 확인할 행동 배열이다. 디자인 원본의 버전과 재사용할 코드 컴포넌트를 인계한다."""
 
 
 def settings(root, owner):
-    config = dict(surface_mode="affected", preapproved_rules={}, mappings=[], team_delivery="local-review")
+    config = dict(surface_mode="affected", preapproved_rules={EXISTING_PATTERN_RULE: EXISTING_PATTERN_DESCRIPTION},
+                  mappings=[], team_delivery="local-review")
     for folder in dict.fromkeys((root, owner)):
         path = folder / ".blue-harness.json"
         if path.is_file():
@@ -32,7 +38,7 @@ def settings(root, owner):
         if key in config and (not isinstance(config[key], str) or not config[key].strip()
                               or config[key].startswith("-") or any(c.isspace() for c in config[key])):
             raise ValueError(f"ui_review.{key}에 실제 Git 이름을 지정하세요.")
-    config.setdefault("design_tool", "figma")
+    config.setdefault("design_tool", "figma" if config.get("figma_file") else "html")
     if config["design_tool"] not in ("figma", "pen", "html"):
         raise ValueError("ui_review.design_tool에는 figma, pen 또는 html을 지정하세요.")
     if "figma_file" in config:
@@ -85,8 +91,9 @@ def classify(raw, config):
         item["files"] = files
     if item["level"] == "visual":
         rule = raw.get("rule_id")
-        if isinstance(rule, str) and rule in config["preapproved_rules"]:
+        if (isinstance(rule, str) and rule in config["preapproved_rules"]
+                and (rule != EXISTING_PATTERN_RULE or files)):
             item.update(rule_id=rule, approved_rule=config["preapproved_rules"][rule])
         else:
-            item.update(level="interaction", reason=item["reason"]+" · 사전 승인 규칙이 없어 사람 검토")
+            item.update(level="interaction", reason=item["reason"]+" · 적용 가능한 사전 승인 규칙 또는 실제 원본 근거가 없어 사람 검토")
     return item

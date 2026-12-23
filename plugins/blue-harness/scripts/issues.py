@@ -1,11 +1,13 @@
 """프로젝트 양식으로 GitHub 이슈를 작성하고 생성된 번호와 링크를 기록한다."""
 import hashlib
 import json
+from pathlib import Path
 import re
 import subprocess
 from urllib.parse import quote
 
 import workspace
+import profiles
 
 FIELD = re.compile(r"\{\{([\w-]+)\}\}")
 REPO = re.compile(r"[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+")
@@ -74,6 +76,40 @@ def repository(project, fmt):
     raise ValueError(f"{project}/.blue-harness/issues.json에 repository를 지정하세요.")
 
 
+def check_repository(repo):
+    record = profiles.current()
+    if not record:
+        return
+    owners = set()
+    for profile in profiles.profiles():
+        for project in profiles.projects(profile["profile_id"]):
+            for entry in project["repositories"].values():
+                folder = Path(entry["path"])
+                # An issue configuration can redirect publication, so inspect
+                # both the configured destination and the Git origin.
+                names = set()
+                try:
+                    names.add(repository(folder, {}).casefold())
+                except (ValueError, OSError):
+                    pass
+                try:
+                    config = workspace.state_dir(folder) / "issues.json"
+                    configured = workspace.read_object(config).get("repository") if config.is_file() else None
+                    if valid_repo(configured):
+                        names.add(configured.casefold())
+                except (ValueError, OSError):
+                    pass
+                if repo.casefold() in names:
+                    owners.add((project["profile_id"], project["project_id"]))
+    if owners and owners != {(record["profile_id"], record["project_id"])}:
+        raise ValueError("Issue belongs to a different or ambiguous profile/project.")
+
+
+def check_issue_target(url):
+    if profiles.current() and url:
+        check_repository(issue_key(url).split("#", 1)[0])
+
+
 class GitHubError(ValueError):
     pass
 
@@ -105,6 +141,7 @@ def receipt(repo, issue, labels):
 
 def publish(db, project, key, fields, retry_unconfirmed=False):
     """Caller holds the request lock. A lost POST response must be reconciled first."""
+    profiles.check_target(project)
     db.execute("""CREATE TABLE IF NOT EXISTS issue_posts (
         id TEXT PRIMARY KEY, project TEXT NOT NULL, repo TEXT NOT NULL, draft TEXT NOT NULL, receipt TEXT)""")
     previous = db.execute("SELECT project, repo, draft, receipt FROM issue_posts WHERE id=?", (key,)).fetchone()
@@ -113,12 +150,14 @@ def publish(db, project, key, fields, retry_unconfirmed=False):
         saved_project, repo, saved_draft, saved_receipt = previous
         if saved_project != str(project):
             raise ValueError("이 요청 ID는 다른 프로젝트에 이미 연결되어 있습니다.")
+        check_repository(repo)
         if saved_receipt:
             return json.loads(saved_receipt)
         draft = json.loads(saved_draft)
     else:
         fmt = issue_format(project)
         repo = repository(project, fmt)
+        check_repository(repo)
         draft = render(fmt, fields)
         draft["body"] += "\n\n" + marker
     endpoint = f"repos/{repo}/issues"
@@ -171,6 +210,8 @@ def issue_key(url):
 
 
 def comment_decision(project, url, key, body):
+    profiles.check_target(project)
+    check_issue_target(url)
     endpoint = linked_issue(url)
     if "pull_request" in json.loads(api(project, endpoint)):
         raise ValueError("연결 대상은 PR이 아닌 작업 이슈여야 합니다.")
@@ -188,6 +229,7 @@ def comment_decision(project, url, key, body):
 
 def event_receipt(project, url, event_id, comment_id):
     """Verify a specific remote change and its issue before linking it to a run."""
+    check_issue_target(url)
     issue = linked_issue(url)
     repo = issue.rsplit("/issues/", 1)[0]
     identifier = event_id if event_id is not None else comment_id

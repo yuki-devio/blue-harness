@@ -227,6 +227,11 @@ if __name__ == "__main__":
     import sys
     import design_followups
     root = Path(sys.argv[1]).resolve()
+    if len(sys.argv) == 4:
+        import profiles
+        import os
+        os.environ["BLUE_HARNESS_HOME"] = sys.argv[2]
+        os.environ[profiles.SCOPE_ENV] = sys.argv[3]
     results = sync(root, due=True)
     design_followups.daily(root)
     sys.exit(int(any(row["error"] for row in results.values())))

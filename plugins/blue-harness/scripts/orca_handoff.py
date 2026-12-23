@@ -1,6 +1,8 @@
 """Hand an independent user request from a live Dispatch to its own coordinator."""
 import hashlib
 import json
+import os
+import shlex
 import re
 import sys
 from uuid import uuid4
@@ -9,6 +11,7 @@ import activity
 import issues
 import orca_tabs
 import workspace
+import profiles
 
 
 def arguments(actions):
@@ -70,8 +73,13 @@ def launch(db, ticket, label, issue, folder, runtime):
     prompt = (f"Blue Harness 독립 총괄입니다. 설치된 blue.py workflow orca-accept {ticket} 명령을 지금 실행하세요. "
               "반환된 지시와 요청을 읽고 자신을 이 작업의 총괄로 소개한 뒤 실제 작업을 시작하세요.")
     title = orca_tabs.title("총괄 준비", label, issue) + " " + ticket[:8]
+    command = runtime + ' "' + prompt + '"'
+    if profiles.current():
+        profiles.check_target(folder)
+        command = "env " + shlex.quote("BLUE_HARNESS_HOME=" + str(profiles.home())) + " " + shlex.quote(
+            profiles.SCOPE_ENV + "=" + os.environ[profiles.SCOPE_ENV]) + " " + command
     result = orca_tabs.command("terminal", "create", "--worktree", "path:" + str(folder),
-                               "--title", title, "--command", runtime + ' "' + prompt + '"')
+                               "--title", title, "--command", command)
     terminal = result.get("terminal", result)
     handle = terminal.get("handle") or result.get("terminalHandle")
     if not handle:
@@ -95,9 +103,11 @@ def submit(db, root, project, args, settings):
             or dispatch.get("status") in {"failed", "completed", "stopped", "cancelled", "superseded"}):
         raise ValueError("이 탭에 현재 배정된 Run·Task·Dispatch에서만 새 작업을 전달할 수 있습니다.")
     folder = workspace.local_path(root, args.project, directory=True) if args.project else project
+    profiles.check_target(folder)
     if folder != root and root not in folder.parents:
         raise ValueError("--project에 원래 워크스페이스의 대상 프로젝트를 지정하세요.")
     url = args.issue_url.rstrip("/") if args.issue_url else None
+    issues.check_issue_target(url)
     target = ("issue:" + issues.issue_key(url) if url else
               "task:" + hashlib.sha256((str(folder) + "\n" + request.strip()).encode()).hexdigest())
     ident = hashlib.sha256(json.dumps([target, args.source_run, args.source_dispatch, request]).encode()).hexdigest()
@@ -166,6 +176,8 @@ def accept(db, root, token):
     with workflow.lock(root, target, wait=True):
         handle, run, label, issue, project, state = db.execute(
             "SELECT handle,run,label,issue,project,state FROM orca_handoffs WHERE ticket=?", (token,)).fetchone()
+        profiles.check_target(project)
+        issues.check_issue_target(issue)
         if not handle:
             handle = recover_handle(db, token, label, issue, project)
         if current() != handle:

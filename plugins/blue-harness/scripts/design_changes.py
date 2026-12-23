@@ -8,7 +8,7 @@ import workspace
 
 
 def _screens(root):
-    path = workspace.state_dir(Path(root).resolve()) / "runtime/design-master/index.json"
+    path = workspace.runtime_dir(Path(root).resolve()) / "design-master/index.json"
     if path.resolve() != path:
         raise ValueError("팀 시안 인덱스의 경로를 확인하세요.")
     try:

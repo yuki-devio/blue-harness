@@ -77,7 +77,7 @@ def save(path, value):
 
 
 def job_folder(root, run, key):
-    folder = workspace.state_dir(root) / "runtime/parallel" / run / key
+    folder = workspace.runtime_dir(root) / "parallel" / run / key
     if folder != folder.resolve():
         raise ValueError("병렬 작업 경로를 확인하세요.")
     return folder

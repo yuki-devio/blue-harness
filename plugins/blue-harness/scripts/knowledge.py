@@ -102,7 +102,7 @@ def context(db, project, role, task="", prior=(), run=None):
 
 
 def existing_context(root, owner, role, task):
-    path = workspace.state_dir(root) / "runtime/workflows.sqlite3"
+    path = workspace.runtime_dir(root) / "workflows.sqlite3"
     if not path.is_file() or path.resolve() != path:
         return {}
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:

@@ -37,7 +37,8 @@ def write(path, data):
 
 
 def directory(root):
-    base = workspace.prepare_local_state(root) / "runtime/design-master"
+    workspace.prepare_local_state(root)
+    base = workspace.runtime_dir(root) / "design-master"
     if base.resolve() != base:
         raise ValueError("로컬 전체 시안 폴더의 경로를 확인하세요.")
     base.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -180,7 +181,7 @@ def register(db, run, revision, project):
 
 
 def _db(root, mode):
-    path = workspace.state_dir(root) / "runtime/workflows.sqlite3"
+    path = workspace.runtime_dir(root) / "workflows.sqlite3"
     if path.resolve() != path:
         raise ValueError("실행 기록 경로를 확인하세요.")
     return sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True, timeout=10)
@@ -238,7 +239,7 @@ def _worker(root, guard):
 
 def report(root, db=None):
     """Read one atomically published index and its pending approvals without rendering."""
-    base = workspace.state_dir(root) / "runtime/design-master"
+    base = workspace.runtime_dir(root) / "design-master"
     path = base / "index.json"
     if path.resolve() != path:
         raise ValueError("로컬 전체 시안 인덱스의 경로를 확인하세요.")

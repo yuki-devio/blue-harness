@@ -6,14 +6,14 @@
       "id": "impact",
       "agent": "architect",
       "skill": "impact-analysis",
-      "task": "호환성·데이터 이전 및 구현 영향을 조사한다. 결정이 필요하면 중단한다.",
+      "task": "호환성·데이터 이전 및 구현 영향을 조사한다. 결정이 필요하면 중단한다. 온톨로지와 그래프의 소비자 및 데이터 의존성을 원문과 대조한다.",
       "readonly": true
     },
     {
       "id": "design",
       "agent": "architect",
       "skill": "documentation-update",
-      "task": "승인된 변경을 프로젝트 관례에 맞는 기술 설계에 반영한다."
+      "task": "승인된 변경을 프로젝트 관례에 맞는 기술 설계에 반영한다. 확인한 영향별 계약·구버전·전환·실패 경로를 포함한다."
     },
     {
       "id": "review",

@@ -1,0 +1,5 @@
+# agents
+
+담당 역할의 원본 지침이다. 예를 들어 preflight.md는 구현 전 원본과 진입점을 점검하고 architect.md는 기술 영향을 분석한다.
+
+[전체 폴더 구조](../../../STRUCTURE.md)

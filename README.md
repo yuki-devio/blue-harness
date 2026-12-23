@@ -2,6 +2,8 @@
 
 같은 플러그인을 Claude Code와 Codex에서 사용한다. 계획, 정책 변경, 구현, 리뷰에 각각 실행기를 지정할 수 있다. 한 종류의 CLI만 쓰는 프로젝트는 그 CLI만 설치하면 된다.
 
+지식 조회, 영향 분석, 설계·개발·PR 검증 및 지식 갱신 주기는 [지식 기반 개발 흐름](KNOWLEDGE-WORKFLOW.md)에서 확인할 수 있다.
+
 에이전트·스킬·워크플로우·훅·스크립트의 역할과 파일 위치는 [구성요소 한 줄 안내](COMPONENTS.md)에서 확인할 수 있다.
 
 [상황별 작업 흐름도](WORKFLOWS.html)를 브라우저로 열고 작업 상황과 실행 경로(Orca 또는 일반 CLI)를 고르면 단계별 에이전트, 호출 스킬, 작업 내용과 완료 결과를 볼 수 있다. GitHub 이슈 링크 조회·새 이슈 등록, 정책 추가·변경, 기능 기획·구현, 버그 수정, 기술 설계, 결정 대기, 복구, 단독 리뷰를 다룬다.
@@ -28,7 +30,27 @@ codex plugin list --marketplace blue-tools
 
 로컬 복사본이나 ZIP으로 설치하려면 이 README와 숨김 폴더 `.agents`, `.claude-plugin`이 있는 디렉터리에서 첫 명령의 URL 자리에 `"$PWD"`를 사용한다. 두 CLI에서 모두 대화하려면 각각 설치한다. 설치 후 작업할 Git 프로젝트에서 새 세션을 연다. Claude Code는 플러그인 에이전트와 스킬을 읽는다. Codex에서 세션 시작 규칙을 자동으로 읽으려면 `/hooks`에서 Blue Harness의 세션 시작·서브에이전트·도구 관찰 훅을 검토하고 신뢰한 뒤 새 세션을 연다. 훅은 패키지에 포함된 공통 규칙을 세션에 전달한다. 프로젝트 파일에 쓰는 작업은 별도로 요청할 때만 수행한다.
 
-실행 DB와 작업일지는 작업 폴더의 `.blue-harness/runtime/`에, 프로젝트 구성과 GitHub 이슈 색인은 `.blue-harness/workspace.json`에 저장된다. 초기화하거나 로컬 DB를 열 때 하네스가 해당 경로에 대한 Git 제외 규칙을 만든다. 이미 Git이 추적하는 파일은 이 규칙으로 제외되지 않으므로 기존 저장소는 `git ls-files -- .blue-harness/runtime .blue-harness/workspace.json`으로 확인할 수 있다. 팀이 공유하는 소유권·이슈 양식·작업 규칙은 개별적으로 버전 관리할 수 있다.
+미등록 프로젝트의 실행 DB와 작업일지는 작업 폴더의 `.blue-harness/runtime/`에, 프로젝트 구성과 GitHub 이슈 색인은 `.blue-harness/workspace.json`에 저장된다. 초기화하거나 로컬 DB를 열 때 하네스가 해당 경로에 대한 Git 제외 규칙을 만든다. 이미 Git이 추적하는 파일은 이 규칙으로 제외되지 않으므로 기존 저장소는 `git ls-files -- .blue-harness/runtime .blue-harness/workspace.json`으로 확인할 수 있다. 팀이 공유하는 소유권·이슈 양식·작업 규칙은 개별적으로 버전 관리할 수 있다.
+
+## 사용자 프로필과 프로젝트 지식
+
+플러그인 설치 후 사용자 홈 기반의 등록 및 그래프 관리를 선택할 수 있다. 기존 설치와 미등록 프로젝트는 워크스페이스의 설정과 실행 기록을 계속 사용한다. 회사별 프로필에는 서비스별 복수 Git 저장소와 기존 MD·HTML Spec 파일이나 문서 저장소·디렉터리 경로를 연결한다. 개인 개발 지식은 모든 프로필에서 사용할 수 있다.
+
+```sh
+python3 "$BLUE_RUNNER" profile init
+python3 "$BLUE_RUNNER" profile create example-company
+python3 "$BLUE_RUNNER" project register example-company example-shop \
+  --repo api=/path/to/api --repo web=/path/to/web \
+  --spec requirements=/path/to/spec-directory --spec policy=/path/to/policy.html \
+  --integration-ref refs/heads/main
+python3 "$BLUE_RUNNER" project detect /path/to/api
+```
+
+등록한 저장소에서 CLI를 호출하면 해당 프로필과 서비스가 탐지된다. 사용자 홈은 기본 `~/.blue-harness`이며 `BLUE_HARNESS_HOME`으로 다른 폴더를 지정할 수 있다. 기존 실행은 `python3 "$BLUE_RUNNER" --profile legacy workflow journal <실행ID>`로 기존 워크스페이스에서 조회한다.
+
+그래프 도구는 별도로 설치하는 RDFLib, OWL-RL, pySHACL 엔진을 사용한다. 설치 경로와 실제 명령, 근거 조회, 개인·회사·프로젝트 온톨로지 승인 및 PR 검증은 [지식 그래프 사용 예시](plugins/blue-harness/ontology/EXAMPLE.md)와 [전체 저장 구조](STORAGE.md#사용자-홈과-등록-프로젝트)에서 확인할 수 있다.
+
+등록 직후 `graph --profile example-company --project-id example-shop discover`로 원본 범위와 추출 후보를 확인한다. 개발 착수 시 분석 워커는 같은 원본 범위, 관련 관계, 누락 후보를 전달받는다. [전체 폴더 구조 및 회원탈퇴 영향 분석 예시](STRUCTURE.md)에서 한 번에 확인할 수 있다.
 
 ## 여러 프로젝트 초기화와 정책 변경
 
@@ -252,7 +274,7 @@ GitHub 게시에는 대상 저장소에 댓글을 쓸 수 있는 GitHub CLI 로�
 
 사용하는 워크스페이스의 `.blue-harness/runtime/tasks/<실행 ID>/README.md`가 작업의 시작점이다. 담당 GitHub 이슈, 작업일지, 검토 보고서, 시안 판별 링크를 이곳에서 찾을 수 있다. 등록된 이슈는 같은 묶음 아래 `by-issue/<소유자>/<저장소>/<번호>/`에서도 실행별로 열 수 있다. `artifacts/`에는 그 작업의 로그·캡처를 두고, `ui/<판>/`에서는 승인용 `comparison.html`을 열어 해당 Figma 프레임으로 이동한다. Pen 모드의 과거 판은 `draft.pen`도 제공한다. 같은 Run을 재개하면 같은 폴더를 사용한다. 시안은 판별로 보존하며 기존 저장소의 파일과 위치를 연결해 중복 저장을 줄인다. 대시보드 작업 상세에도 폴더 경로가 표시된다.
 
-**기본 디자인 도구는 Figma다.** 서비스별 작업용 Figma Design 파일 하나를 만들거나 기존 작업 파일을 선택하고, 해당 프로젝트의 `.blue-harness.json`에 아래 두 값을 기존 `ui_review` 설정과 함께 저장한다. 여러 프로젝트가 서비스 하나를 구성하면 상위 워크스페이스에서 같은 파일을 지정할 수 있다. 별도 서비스를 운영하면 각 프로젝트 설정에서 링크를 바꾼다.
+**기본 디자인 도구는 로컬 HTML 스토리보드다.** Figma가 필요한 서비스는 작업용 Figma Design 파일 하나를 선택하고, 해당 프로젝트의 `.blue-harness.json`에 아래 두 값을 기존 `ui_review` 설정과 함께 저장한다. 여러 프로젝트가 서비스 하나를 구성하면 상위 워크스페이스에서 같은 파일을 지정할 수 있다. 별도 서비스를 운영하면 각 프로젝트 설정에서 링크를 바꾼다.
 
 ```json
 {"ui_review": {"design_tool": "figma", "figma_file": "https://www.figma.com/design/YOUR_FILE_KEY/Service-UX"}}
@@ -403,6 +425,8 @@ python3 "$BLUE_RUNNER" workflow cancel <실행ID> --reason '정책 변경 철회
 
 ### 화면 시안 승인과 이슈별 보관
 
+기존 스타일 가이드·컴포넌트·UX 패턴으로 결과가 명확하고 동작·상태·권한·오류·이동 흐름이 그대로인 표현 변경에는 기본 `existing-ux-pattern` 승인 규칙을 적용한다. 구현 전 점검에서 실제 근거 파일과 확인 기준을 지정하면 스토리보드를 생략하고 구현 후 QA가 동일한 조건의 전후 화면을 대조한다. 프로젝트의 `preapproved_rules`를 명시하면 해당 팀의 승인 규칙을 우선한다.
+
 기존 사용자 동작을 바꾸거나 새 화면을 만드는 구현·버그 작업은 UI/UX 설계 에이전트가 실제 소스의 화면과 변경 시안을 나란히 담은 로컬 HTML을 만든다. 실행 캡처가 어려운 웹 화면은 기존 HTML·CSS 또는 실제 컴포넌트의 정적 렌더링을 사용한다. 신규 화면은 디자인 가이드와 주변 화면에 맞춘다. 변경 위치는 빨간 테두리로 표시하며, 행동·오류·취소·다음 화면을 상태별로 따라갈 수 있다. 시안만 검토할 때도 같은 절차를 쓴다.
 
 ```sh
@@ -491,7 +515,7 @@ python3 "$BLUE_RUNNER" workflow design-unlink <연결-ID>
 
 | 변경 | 이슈와 검토 순서 |
 |---|---|
-| 문구·간격 등 사전 승인한 표현 변경 | 구현 이슈에서 기준 소스 고정 → 실제 구현 → QA가 같은 조건의 전후 화면 검증. 프로젝트 승인 규칙이 없으면 상호작용 검토로 올린다. |
+| 문구·간격 등 사전 승인한 표현 변경 | 구현 이슈에서 기준 소스 고정 → 실제 구현 → QA가 같은 조건의 전후 화면 검증. 적용할 승인 규칙 또는 실제 원본 근거가 없으면 상호작용 검토로 올린다. |
 | 기존 화면의 동작·오류·복구 변경 | 같은 이슈에서 영향받는 화면을 비교하고 독립 검증과 사람 승인 후 구현한다. |
 | 신규 화면·여러 화면에 걸친 기능 | 사용자 과업과 이동 경로를 먼저 설계하고 시안·검증·승인을 거친다. |
 | 정책이 미정이거나 여러 팀이 공유하는 흐름 | 별도 UX 이슈에서 `workflow start ui-review --ui-level discovery`로 합의할 수 있다. 구현 이슈는 `--design-run <실행 ID> --design-revision <승인판 SHA-256>`으로 같은 프로젝트의 승인판을 인계받는다. |

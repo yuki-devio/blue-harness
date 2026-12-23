@@ -101,7 +101,7 @@ def record_scope(root, db, run_id, revision, targets, requirement, issue, *, vis
 
 def update_reader(root):
     # Existing daily links already authorize the installed reader. Refresh its code on plugin upgrade.
-    base = workspace.state_dir(root)/"runtime/design-master"
+    base = workspace.runtime_dir(root) / "design-master"
     index = base/"index.json"
     if (index.is_file() and any(s.get("daily") for s in workspace.read_object(index).get("sources", {}).values())
             and not (base/"reader/scripts/design_followups.py").is_file()):
@@ -128,7 +128,7 @@ def stage(root, db, run_id, revision, targets, mapped=(), *, include_prior=None,
     row = db.execute("SELECT path FROM ui_reviews WHERE run=? AND revision=? AND status IN ('승인','구현 전후 검증')", (run_id,revision)).fetchone()
     if not row:
         raise ValueError("해당 실행에서 승인한 시안 또는 검증된 구현 전후 비교서를 지정하세요.")
-    archive = workspace.state_dir(root)/"runtime/ui-reviews"
+    archive = workspace.runtime_dir(root) / "ui-reviews"
     board = ui_review.local_file(archive, row[0])
     review = dict(path=str(board), revision=revision)
     ui_review.verify_board(review)

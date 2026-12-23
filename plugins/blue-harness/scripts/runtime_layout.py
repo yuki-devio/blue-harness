@@ -106,7 +106,7 @@ def references(runtime, db, names):
 
 
 def organize(root, apply=False, offline=False):
-    runtime = local(workspace.state_dir(root) / "runtime")
+    runtime = local(workspace.runtime_dir(root))
     report = {"mode": "apply" if apply else "preview", "offline": offline, "entries": [], "indices": [], "warnings": []}
     if not runtime.exists():
         return report

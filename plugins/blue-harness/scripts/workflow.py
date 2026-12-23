@@ -32,6 +32,9 @@ import regression
 import parallel_work
 import orca_handoff
 import runtime_layout
+import profiles
+import graph_knowledge
+import impact_contract
 import work_scope
 import style_guide
 import ui_review
@@ -183,6 +186,8 @@ def arguments(commands):
     brief = actions.add_parser("brief", help="다른 조정자가 사용할 단계 지침 출력")
     brief.add_argument("name", choices=["auto", *NAMES])
     brief.add_argument("--step", required=True)
+    brief.add_argument("--task")
+    brief.add_argument("--run-id")
     brief.add_argument("--role", choices=work_scope.ROLES, help="이번 구현 Dispatch의 역할")
     brief.add_argument("--issue-url")
     brief.add_argument("--topic")
@@ -209,6 +214,7 @@ def arguments(commands):
     announce = actions.add_parser("announce", help="Orca가 확인한 실제 Dispatch의 단계 전환 알림")
     announce.add_argument("name", choices=["auto", *NAMES])
     announce.add_argument("--step", required=True)
+    announce.add_argument("--task")
     announce.add_argument("--run-id", help="같은 Orca Run의 Dispatch를 묶을 식별자")
     announce.add_argument("--dispatch", required=True)
     announce.add_argument("--runtime", required=True, choices=["claude", "codex"])
@@ -285,7 +291,11 @@ def emit(value):
 
 
 def database(root):
-    directory = workspace.prepare_local_state(root) / "runtime"
+    if not profiles.current():
+        workspace.prepare_local_state(root)
+    directory = workspace.runtime_dir(root)
+    if profiles.current():
+        profiles.directory(directory, "Execution data for the pinned registered workspace.")
     if directory.is_symlink():
         raise ValueError(f"실행 기록 경로를 확인하세요: {directory}")
     directory.mkdir(parents=True, exist_ok=True)
@@ -392,7 +402,12 @@ def record_receipt(db, root, run_id, source, key, note, published=None):
 
 def record(db, root, run, message, worker_result=False):
     import task_folders
-    run["task_folder"] = str(task_folders.directory(workspace.state_dir(root) / "runtime", run["id"]))
+    if profiles.current():
+        scope = json.loads(os.environ[profiles.SCOPE_ENV])
+        if "profile_scope" in run and run["profile_scope"] != scope:
+            raise ValueError("Run scope changed.")
+        run["profile_scope"] = scope
+    run["task_folder"] = str(task_folders.directory(workspace.runtime_dir(root), run["id"]))
     current = run.get("current") or {}
     if run.get("approval") and run["state"] == "waiting" and not run.get("request_id"):
         run["request_id"] = uuid4().hex
@@ -419,7 +434,7 @@ def record(db, root, run, message, worker_result=False):
             db.execute("""INSERT INTO ui_reviews(run,version,revision,path,status) VALUES(?,?,?,?,?)
                        ON CONFLICT(run,version) DO UPDATE SET status=excluded.status""",
                        (run["id"], review["version"], review["revision"],
-                        str(Path(review["path"]).relative_to(workspace.state_dir(root) / "runtime/ui-reviews")), review["status"]))
+                        str(Path(review["path"]).relative_to(workspace.runtime_dir(root) / "ui-reviews")), review["status"]))
             if review["status"] == "승인":
                 new_approval = design_master.register(db, run["id"], review["revision"], run["project"])
         db.execute("INSERT OR REPLACE INTO runs(id,data) VALUES(?,?)",
@@ -436,7 +451,7 @@ def record(db, root, run, message, worker_result=False):
 
 @contextmanager
 def lock(root, key, *, shared=False, wait=False):
-    runtime = workspace.state_dir(root) / "runtime"
+    runtime = workspace.runtime_dir(root)
     with ExitStack() as opened:
         with runtime_layout.layout_guard(runtime):
             file = opened.enter_context(runtime_layout.lock_path(runtime, key).open("a"))
@@ -490,11 +505,11 @@ def provider(root, owner, role, host, is_policy, settings):
 def summary(run, root):
     result = {k: run.get(k) for k in ("id", "workflow", "state", "current", "directory", "reason")}
     result["approval"] = activity.needs_approval(run)
-    path = activity.document_path(workspace.state_dir(root) / "runtime", run["id"])
+    path = activity.document_path(workspace.runtime_dir(root), run["id"])
     if path.is_file():
         result["journal_path"] = str(path)
     if run.get("retrospective"):
-        result["retrospective_path"] = str(reports.file_path(workspace.state_dir(root) / "runtime/reports", run["retrospective"]))
+        result["retrospective_path"] = str(reports.file_path(workspace.runtime_dir(root) / "reports", run["retrospective"]))
     for key in ("ui_change", "ui_source", "team_pins", "visual_report", "design_basis"):
         if run.get(key):
             result[key] = run[key]
@@ -514,6 +529,13 @@ def summary(run, root):
         result["ui_preview"] = run["ui_preview"]
     if run.get("issue"):
         result["issue"] = run["issue"]
+    candidates = [row["graph_analysis"]["revision"] for row in run.get("history", [])
+                  if row.get("graph_analysis", {}).get("status") == "candidate"]
+    spec_candidate = (run.get("graph_context") or {}).get("synchronization", {}).get("spec_candidate")
+    if spec_candidate:
+        candidates.append(spec_candidate)
+    if candidates:
+        result["knowledge_candidates"] = list(dict.fromkeys(candidates))
     return result
 
 
@@ -565,7 +587,7 @@ def issue_context(db, root, url, selected=None):
                 entry["next_action"] = "resume_checkpoint"
             else:
                 entry["next_action"] = "watch" if state in {"running","ready"} else "resolve_blocker"
-        path = activity.document_path(workspace.state_dir(root) / "runtime", key)
+        path = activity.document_path(workspace.runtime_dir(root), key)
         if path.is_file():
             entry["journal_path"] = str(path)
         if entry["state"] in {"completed","cancelled"}:
@@ -618,7 +640,9 @@ def destination(root, run):
             raise ValueError("정책 작업은 init으로 확인한 키를 --topic에 지정하세요.")
         entry = workspace.target(root, run["topic"])
         return Path(entry["project"]), entry
-    return workspace.local_path(root, run["project"], directory=True), {}
+    owner = workspace.local_path(root, run["project"], directory=True)
+    profiles.check_target(owner)
+    return owner, {}
 
 
 def checkout(root, run, owner):
@@ -631,7 +655,7 @@ def checkout(root, run, owner):
         original_repo = workers.git(original, "rev-parse", "--show-toplevel")
         if repo != original_repo:
             tree_id += "-policy-" + hashlib.sha256(repo.encode()).hexdigest()[:10]
-    path = workspace.state_dir(root) / "runtime" / "worktrees" / tree_id
+    path = workspace.runtime_dir(root) / "worktrees" / tree_id
     branch = "blue/" + tree_id
     relative = owner.relative_to(Path(repo))
     if not path.exists():
@@ -667,6 +691,18 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
     profile = workspace.profile(root, owner)
     context = dict(task=run["task"], step=step["task"], project=handoff.profile(profile, role), topic=run["topic"],
                    policy=policy, workspace=str(root), working_directory=str(folder), prior=handoff.prior(run["history"], step["id"], role))
+    impact = None
+    if profiles.current() and not routing and (role in impact_contract.ANALYSIS_ROLES or run.get("graph_context")):
+        if "graph_context" not in run:
+            run["graph_context"] = graph_knowledge.context(run["task"], run["id"])
+        impact = impact_contract.prepare(run["graph_context"], run.get("knowledge_impact"), role, step["id"])
+        if impact:
+            context["impact_contract"] = impact
+            # Full context is needed for the initial investigation and actual design. Other stages reuse the plan.
+            if impact["mode"] in {"assess", "design"}:
+                context["graph_context"] = run["graph_context"]
+            else:
+                context["graph_reference"] = impact["source"]
     if run.get("task_folder"):
         context["task_folder"] = run["task_folder"]
         context["task_artifacts"] = str(Path(run["task_folder"]) / "artifacts")
@@ -702,7 +738,7 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
             context["ui_flow"] = run["ui_flow"]
         if run.get("team_pins"):
             context["team_design_versions"] = run["team_pins"]
-            context["team_design_index"] = str(workspace.state_dir(root)/"runtime/design-master/index.json")
+            context["team_design_index"] = str(workspace.runtime_dir(root) / "design-master/index.json")
             context["team_design_lookup"] = "screens[ID].history에서 지정한 version의 상태와 자산을 사용한다."
         if run.get("design_basis"):
             context["design_basis"] = run["design_basis"]
@@ -728,7 +764,7 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
         context["health"] = health.report(db)
     worker_directory = folder
     if role == "ui-ux":
-        worker_directory = workspace.state_dir(root) / "runtime" / "ui-reviews" / run["id"] / uuid4().hex[:12]
+        worker_directory = workspace.runtime_dir(root) / "ui-reviews" / run["id"] / uuid4().hex[:12]
         if worker_directory.resolve() != worker_directory:
             raise ValueError("화면 시안 폴더 경로를 확인하세요.")
         worker_directory.mkdir(parents=True)
@@ -794,6 +830,10 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
     if step["id"] == "implementation-plan":
         output += ' ok이면 plan에 순서대로 {"task":"구현 단위","verify":"완료 확인 방법"} 객체 배열을 넣는다.'
     output += knowledge.PROMPT
+    if context.get("graph_context") and role in graph_knowledge.ANALYSIS_ROLES:
+        output += "\n" + graph_knowledge.ANALYSIS_PROMPT
+    if impact:
+        output += "\n" + impact_contract.prompt(impact)
     output += rules.prompt(project_rules)
     if "issue_format" in context:
         output += ' ok 결과에 fields 객체를 포함한다. issue_format의 모든 {{이름}}에 대응하는 문자열을 작성한다.'
@@ -992,6 +1032,17 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
         run["history"].append(dict(step=step["id"], status="incomplete_report", summary=result["summary"],
                                    report=result.get("report"), project_rules=project_rules, reason=str(error)))
         raise
+    if impact:
+        try:
+            plan = impact_contract.apply(impact, result)
+            if plan and (impact["mode"] == "assess" or run.get("knowledge_impact")):
+                result["knowledge_impact"] = plan
+                run["knowledge_impact"] = plan
+                for review in plan.get("integration_reviews", []):
+                    graph_knowledge.integration_receipt(profiles.current(), review["repository"], review["ref"],
+                        review["base"], review["head"], plan["source"].get("result_id"), review)
+        except ValueError as error:
+            result.update(status="blocked", reason=str(error), summary=str(error))
     with db:
         knowledge.record_checks(db, run["id"], worker["worker"], role, context, result)
     result.pop("project_rules", None)
@@ -1004,9 +1055,22 @@ def execute_step(db, root, run, step, invoke, settings, locks, held):
 
 
 def issue_project(root, run, owner):
-    if run.get("issue_project"):
-        return workspace.local_path(root, run["issue_project"], directory=True)
-    return owner
+    target = workspace.local_path(root, run["issue_project"], directory=True) if run.get("issue_project") else owner
+    profiles.check_target(target)
+    return target
+
+
+def check_run_targets(root, run):
+    if not profiles.current():
+        return
+    owner = workspace.local_path(root, run["project"], directory=True)
+    profiles.check_target(owner)
+    issue_project(root, run, owner)
+    if run.get("topic"):
+        workspace.target(root, run["topic"])
+    issues.check_issue_target(run.get("work_issue"))
+    if run.get("directory"):
+        profiles.check_target(Path(run["directory"]))
 
 
 ROUTE = dict(id="route", agent="router", task="요청을 분류한다. 질문이면 답을 summary에 반환한다.")
@@ -1071,6 +1135,11 @@ def dispatch_roles(db, root, run, settings, lanes):
             project_rules = rules.resolve(owner, role, "implement-step", run["workflow"], "implement")
             project = owner.relative_to(root).as_posix()
             memory = knowledge.context(db, project, role, task["task"], run=run["id"])
+            if profiles.current():
+                if "graph_context" not in run:
+                    run["graph_context"] = graph_knowledge.context(run["task"], run["id"])
+                contract = impact_contract.prepare(run["graph_context"], run.get("knowledge_impact"), role, "implement")
+                memory = dict(memory, impact_contract=contract, impact_instructions=impact_contract.prompt(contract))
             key = parallel_work.prepare(root, run, source, lane, runtime, project_rules, project, memory)
             batch["jobs"][lane] = key
             record(db, root, run, activity.AGENTS[role] + " 작업 사본 준비 · " + key)
@@ -1088,6 +1157,7 @@ def join_roles(db, root, run, settings, locks, held):
     # A resumed coordinator may find a prepared job whose process was never launched.
     dispatch_roles(db, root, run, settings, list(batch["jobs"]))
     summaries = {}
+    plan = run.get("knowledge_impact")
     while len(summaries) < len(batch["tasks"]):
         for lane, key in batch["jobs"].items():
             if lane in summaries:
@@ -1099,6 +1169,14 @@ def join_roles(db, root, run, settings, locks, held):
                 batch["retry_role"] = lane
                 return result
             role = batch["tasks"][lane].get("role", lane)
+            contract = impact_contract.prepare(run.get("graph_context"), plan, role, "implement")
+            try:
+                updated = impact_contract.apply(contract, result)
+            except ValueError as exc:
+                batch["retry_role"] = lane
+                return dict(status="blocked", summary=str(exc), reason=str(exc))
+            if updated:
+                plan = updated
             summaries[lane] = activity.AGENTS[role] + " · " + result["summary"]
         slots = parallel_work.MAX_ACTIVE - (len(batch["jobs"]) - len(summaries))
         queued = [lane for lane in batch["tasks"] if lane not in batch["jobs"]]
@@ -1113,7 +1191,11 @@ def join_roles(db, root, run, settings, locks, held):
         return dict(status="blocked", summary=str(exc) + " 재개하면 담당 범위의 현재 원본에서 순차 구현합니다.")
 
     batch["joined"] = True
-    return dict(status="ok", summary="역할별 구현 합류 · " + "\n".join(summaries[lane] for lane in batch["tasks"]))
+    result = dict(status="ok", summary="역할별 구현 합류 · " + "\n".join(summaries[lane] for lane in batch["tasks"]))
+    if plan:
+        run["knowledge_impact"] = plan
+        result["knowledge_impact"] = plan
+    return result
 
 
 def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
@@ -1121,6 +1203,7 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
     held = set()
     try:
         while run["cursor"] < len(run["steps"]):
+            check_run_targets(root, run)
             step = run["steps"][run["cursor"]]
             run["current"] = dict(step=step["id"])
             if (step.get("when") and not run["flags"].get(step["when"])) or run["flags"].get(step.get("unless")):
@@ -1210,6 +1293,11 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
 
             status, detail = result["status"], result["summary"]
             item = dict(step=step["id"], status=status, summary=detail)
+            if result.get("knowledge_impact"):
+                item["knowledge_impact"] = result["knowledge_impact"]
+            analysis = graph_knowledge.record_analysis(result, run["id"], step["agent"])
+            if analysis:
+                item["graph_analysis"] = analysis
             if status == "ok" and (step.get("parallel_contract") or
                     step.get("role_scope") and not result.get("flags", {}).get("implementation_design")):
                 if result.get("parallel_plan"):
@@ -1294,6 +1382,8 @@ def drive(db, root, run, invoke, settings, retry_unconfirmed=False):
             if "draft" in result and step["id"] == "issue-draft":
                 item.update(draft=result["draft"], fields=result["fields"])
             item["worker"] = run["current"].get("worker")
+            if run.get("graph_context"):
+                item["graph_result_id"] = run["graph_context"].get("result_id")
             run["history"].append(item)
             if status == "decision" and result.get("decision_kind") == "policy" and run["workflow"] in ("implementation", "bug-fix"):
                 run["pending_policy"] = {"topic": result.get("policy_topic")}
@@ -1367,7 +1457,7 @@ def pin_approved(db, root, run, source_run, revision):
                      WHERE u.run=? AND u.revision=? AND u.status='승인'""",(source_run,revision)).fetchone()
     if not row or row[1] != run["project"]:
         raise ValueError("이 프로젝트에서 승인한 디자인 실행과 판을 확인하세요.")
-    archive = workspace.state_dir(root)/"runtime/ui-reviews"
+    archive = workspace.runtime_dir(root) / "ui-reviews"
     path = ui_review.local_file(archive,row[0])
     preview = dict(path=str(path), revision=revision, version=revision)
     ui_review.verify_board(preview)
@@ -1476,6 +1566,16 @@ def command(args, root, default_project, invoke, settings):
 
 def command_once(args, root, default_project, invoke, settings):
     op = args.operation
+    if profiles.current():
+        profiles.check_target(default_project)
+        for field in ("project", "issue_project"):
+            value = getattr(args, field, None)
+            if value:
+                profiles.check_target(workspace.local_path(root, value, directory=True))
+        for field in ("issue_url", "target_url"):
+            issues.check_issue_target(getattr(args, field, None))
+        if getattr(args, "topic", None) and op != "brief":
+            workspace.target(root, args.topic)
     if op == "organize-runtime":
         emit(runtime_layout.organize(root, args.apply, args.offline))
         return 0
@@ -1500,10 +1600,17 @@ def command_once(args, root, default_project, invoke, settings):
             brief["procedure"] = ((PLUGIN / "skills" / step["skill"] / "SKILL.md").read_text(encoding="utf-8")
                                   if step.get("skill") else "")
         owner = workspace.local_path(root, args.project, directory=True) if args.project else default_project
+        profiles.check_target(owner)
         if args.topic:
             brief["destination"] = workspace.target(root if (root / workspace.STATE / workspace.INDEX).is_file() else None,
                                                     args.topic)
             owner = Path(brief["destination"]["project"])
+        target = owner
+        if args.issue_project and (profiles.current() or step["id"] in {"issue-draft", "issue-publish"}):
+            issue_target = workspace.local_path(root, args.issue_project, directory=True)
+            profiles.check_target(issue_target)
+            if step["id"] in {"issue-draft", "issue-publish"}:
+                target = issue_target
         if args.issue_url and step.get("role_scope"):
             brief["issue_scope"] = work_scope.issue_scope(owner, args.issue_url)
         if step.get("observation") or step["id"] == "qa":
@@ -1514,9 +1621,7 @@ def command_once(args, root, default_project, invoke, settings):
         brief["project"] = handoff.profile(workspace.profile(root, owner), step.get("agent"))
         if "agent" in step:
             brief["runtime"] = provider(root, owner, step["agent"], args.host, bool(args.topic), settings)
-        target = owner
         if step["id"] in {"issue-draft", "issue-publish"}:
-            target = workspace.local_path(root, args.issue_project, directory=True) if args.issue_project else owner
             brief["issue_project"] = target.relative_to(root).as_posix()
             brief["issue_format"] = issues.issue_format(target)
             brief["issue_conventions"] = workspace.profile(root, target).get("conventions", {})
@@ -1529,6 +1634,24 @@ def command_once(args, root, default_project, invoke, settings):
             brief["style_guide"] = style_guide.context(root, owner)
         if step.get("agent"):
             brief.update(knowledge.existing_context(root, owner, step["agent"], step["task"]))
+        if profiles.current():
+            scope = profiles.current()
+            run_key = "orca:" + args.run_id if args.run_id else None
+            graph = graph_knowledge.context(args.task or step["task"], run_key)
+            previous = graph_knowledge.load_impact(scope, run_key)
+            contract = impact_contract.prepare(graph, previous, step.get("agent"), step["id"])
+            brief["profile_scope"] = json.loads(os.environ[profiles.SCOPE_ENV])
+            if contract and step.get("agent"):
+                brief["impact_contract"] = contract
+                if contract["mode"] in {"assess", "design"}:
+                    brief["graph_context"] = graph
+                    if step["agent"] in graph_knowledge.ANALYSIS_ROLES:
+                        brief["procedure"] += "\n" + graph_knowledge.ANALYSIS_PROMPT
+                else:
+                    brief["graph_reference"] = contract["source"]
+                brief["procedure"] += "\n" + impact_contract.prompt(contract)
+            elif not step.get("agent"):
+                brief["graph_reference"] = {"result_id": graph.get("result_id")} if graph else {}
         brief["working_directory"] = str(owner)
         brief["common_instructions"] = (PLUGIN / "AGENTS.md").read_text(encoding="utf-8")
         emit(brief)
@@ -1637,8 +1760,8 @@ def command_once(args, root, default_project, invoke, settings):
             return 0
         if op == "evidence":
             run = load(db, args.id)
-            if args.entry == 0 and args.field == "task":
-                emit(run["task"])
+            if args.entry == 0 and args.field in {"task", "graph_context", "knowledge_impact"}:
+                emit(run.get(args.field))
                 return 0
             history = run["history"]
             if not 1 <= args.entry <= len(history):
@@ -1651,7 +1774,7 @@ def command_once(args, root, default_project, invoke, settings):
         if op == "ui-reviews":
             rows = ui_review.archived(db, args.issue)
             for row in rows:
-                row["path"] = str(workspace.state_dir(root) / "runtime/ui-reviews" / row["path"])
+                row["path"] = str(workspace.runtime_dir(root) / "ui-reviews" / row["path"])
             emit(rows)
             return 0
         if op in ("ui-figma-prepare", "ui-figma-finish"):
@@ -1750,7 +1873,7 @@ def command_once(args, root, default_project, invoke, settings):
                 if report.get("status") not in ("ok", "rework") or args.approved_revision and report["status"] != "ok":
                     raise ValueError("시안 검증을 통과한 판만 승인 등록할 수 있습니다.")
                 report["validation"] = ui_review.validation(report, review, guide, root, previous)
-            archive = workspace.state_dir(root) / "runtime/ui-reviews"
+            archive = workspace.runtime_dir(root) / "ui-reviews"
             target = archive / hashlib.sha256(run_id.encode()).hexdigest() / version / "comparison.html"
             if target.resolve() != target:
                 raise ValueError("시안 저장 경로를 확인하세요.")
@@ -1881,6 +2004,7 @@ def command_once(args, root, default_project, invoke, settings):
         if op == "publish-issue":
             check_local_worker()
             project = workspace.local_path(root, args.project, directory=True)
+            profiles.check_target(project)
             fields = json.load(sys.stdin) if args.fields_file == "-" else workspace.read_object(Path(args.fields_file))
             if not args.request_id.strip():
                 raise ValueError("같은 이슈를 식별할 request-id가 필요합니다.")
@@ -1929,7 +2053,9 @@ def command_once(args, root, default_project, invoke, settings):
             if args.event == "completed" and db.execute(
                     "SELECT 1 FROM orca_checks WHERE run=? AND verified IS NULL", (run_id,)).fetchone():
                 raise ValueError("실제 기준 검사와 동일 조건의 QA 통과 보고서가 필요합니다.")
-            message = activity.COORDINATOR + json.dumps(dict(state=args.event, task=args.task), ensure_ascii=False)
+            graph_context = graph_knowledge.context(args.task, run_id) if profiles.current() else None
+            graph_id = graph_context.get("result_id") if graph_context else None
+            message = activity.COORDINATOR + json.dumps(dict(state=args.event, task=args.task, graph_result_id=graph_id), ensure_ascii=False)
             with db:
                 if args.issue_url:
                     store_run_issue(db, run_id, args.issue_url, "assigned")
@@ -1950,9 +2076,20 @@ def command_once(args, root, default_project, invoke, settings):
                 raise ValueError("진행 중인 작업을 --message에 지정하세요.")
             if args.role and step["id"] == "implement":
                 step = dict(step, agent=args.role)
+            owner = workspace.local_path(root, args.project, directory=True) if args.project else default_project
+            profiles.check_target(owner)
+            if args.worker_directory:
+                folder = Path(args.worker_directory)
+                if not folder.is_absolute() or not folder.is_dir():
+                    raise ValueError("--worker-directory에는 워커의 실제 절대 경로를 지정하세요.")
+                profiles.check_target(folder)
             worker = dict(kind="orca", worker=args.dispatch, step=args.step, role=step["agent"],
                           skill=step.get("skill"), runtime=args.runtime, parent=args.run_id)
             extra = {}
+            if profiles.current() and args.run_id:
+                graph_context = graph_knowledge.context(args.task or step["task"], "orca:" + args.run_id)
+                if graph_context:
+                    extra["graph_result_id"] = graph_context.get("result_id")
             if args.parent_dispatch:
                 extra["routed_by"] = args.parent_dispatch
             if args.issue_url:
@@ -1961,9 +2098,6 @@ def command_once(args, root, default_project, invoke, settings):
             if args.policy_decision:
                 extra["delivered"] = [{"decision": args.policy_decision}]
             if args.worker_directory:
-                folder = Path(args.worker_directory)
-                if not folder.is_absolute() or not folder.is_dir():
-                    raise ValueError("--worker-directory에는 워커의 실제 절대 경로를 지정하세요.")
                 extra["location"] = workers.location(folder)
             phase = "진행" if args.event == "progress" else activity.ORCA_EVENTS[args.event]
             state = f"Orca {phase} · 배정 {args.dispatch}"
@@ -2007,8 +2141,24 @@ def command_once(args, root, default_project, invoke, settings):
                     message = workers.message(worker, state, detail, **extra)
                 if args.result_file and not args.project:
                     raise ValueError("외부 워커 결과의 소유 --project가 필요합니다.")
+                if profiles.current() and args.event in {"completed", "auto_rework"}:
+                    graph = graph_knowledge.context(args.task or step["task"], run_id)
+                    previous = graph_knowledge.load_impact(profiles.current(), run_id)
+                    contract = impact_contract.prepare(graph, previous, step.get("agent"), step["id"])
+                    if contract and contract["required"] and contract["mode"] in {"assess", "design", "verify"} and not args.result_file:
+                        raise ValueError("영향 검증 인계에 외부 워커의 --result-file이 필요합니다.")
+                    if args.result_file:
+                        returned = read_result(args.result_file.read_text(encoding="utf-8"))
+                        if contract and args.event == "completed" and returned["status"] not in {"ok", "already_implemented"}:
+                            raise ValueError("지식 영향 계약의 정상 완료에는 성공 판정이 필요합니다.")
+                        plan = impact_contract.apply(contract, returned)
+                        if plan and (contract["mode"] == "assess" or previous):
+                            graph_knowledge.save_impact(profiles.current(), run_id, plan)
+                            for review in plan.get("integration_reviews", []):
+                                graph_knowledge.integration_receipt(profiles.current(), review["repository"], review["ref"],
+                                    review["base"], review["head"], plan["source"].get("result_id"), review)
+                            extra["knowledge_impact"] = plan
                 if args.project:
-                    owner = workspace.local_path(root, args.project, directory=True)
                     project = owner.relative_to(root).as_posix()
                     if args.event == "started":
                         memory = knowledge.context(db, project, step["agent"], step["task"])
@@ -2020,6 +2170,12 @@ def command_once(args, root, default_project, invoke, settings):
                         knowledge.observe(db, project, run_id, target, "rework", args.dispatch, args.message)
                     if args.result_file:
                         result = read_result(args.result_file.read_text(encoding="utf-8"))
+                        analysis = graph_knowledge.record_analysis(result, run_id, step["agent"])
+                        if analysis:
+                            extra["graph_analysis"] = analysis
+                            analysis_detail = analysis.get("revision") or analysis.get("reason", "")
+                            message = workers.message(worker, state, "지식 후보 " + analysis["status"] + " " +
+                                                      analysis_detail + " · " + detail, **extra)
                         delivery = db.execute("SELECT ids FROM orca_lesson_handoffs WHERE run=? AND worker=? AND project=?",
                                               (run_id, args.dispatch, project)).fetchone()
                         memory = {"verified_antipatterns":[{"id": k} for k in json.loads(delivery[0])]} if delivery else {}
@@ -2174,6 +2330,7 @@ def command_once(args, root, default_project, invoke, settings):
         with run_guard(root, run_id):
             if continuing:
                 run = load(db, run_id)
+                check_run_targets(root, run)
                 if (run["state"] not in {"running", "ready", "interrupted", "waiting"}
                         and not (run["state"] == "failed" and run.get("reason") == "실행 중단")):
                     emit(summary(run, root))
@@ -2192,6 +2349,7 @@ def command_once(args, root, default_project, invoke, settings):
 
             if op == "resume":
                 run = load(db, run_id)
+                check_run_targets(root, run)
                 if run["state"] in {"completed", "cancelled"}:
                     raise ValueError("이미 종료한 실행입니다.")
                 if getattr(args, "request_id", None) and args.request_id != run.get("request_id"):
@@ -2290,6 +2448,12 @@ def command_once(args, root, default_project, invoke, settings):
                 elif step["id"] == "ui-design-review" and run["ui_preview"]["status"] == "검증 수정 요청" and run.get("ui_reworks", 0) >= 3:
                     run["ui_reworks"] = 0
                     run["cursor"] = next(i for i, s in enumerate(run["steps"]) if s["id"] == "ui-preview")
+                elif (needs_approval and args.approve and step.get("retry")
+                      and run.get("reason", "").startswith("자동 재작업 3회 소진")):
+                    # Explicitly approved rework resumes the implementation target, not the failed review.
+                    run["reworks"] = 0
+                    run["flags"]["implemented"] = False
+                    run["cursor"] = next(i for i, candidate in enumerate(run["steps"]) if candidate["id"] == step["retry"])
                 elif "approval" in step and run["state"] == "waiting":
                     run["cursor"] += 1
                 run.pop("question_shown", None)
